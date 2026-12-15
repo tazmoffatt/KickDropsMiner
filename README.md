@@ -1,29 +1,39 @@
-# KickDropsMiner — Headless Docker
+# KickDropsMiner - Headless Docker
 
-Self-hosted Kick drops miner in one Docker Compose stack: it watches live Kick streams for the games you choose, rotates channels automatically, claims finished drops and Daily/Weekly/seasonal reward cases, and ships with a live web dashboard.
+An unofficial, headless Docker fork of [HyperBeats/KickDropsMiner](https://github.com/HyperBeats/KickDropsMiner). The original app is a Windows desktop tool. This fork keeps its Selenium worker and Kick API code, then adds a Linux container, a bundled FlareSolverr service, and a small web dashboard so it can run on a home server.
 
-This is a **fork of [HyperBeats/KickDropsMiner](https://github.com/HyperBeats/KickDropsMiner)**. The original project is a Windows desktop app. This fork keeps its core Selenium worker and drop/campaign logic, then adds a headless Linux image, a bundled FlareSolverr service, a web dashboard, auto-claims, fallback watching, cookie import, and Discord notifications. See [Credits & license](#credits--license).
+It watches live Kick streams for the games you pick, rotates channels when a stream goes offline, claims finished drops and Daily/Weekly/seasonal reward cases, and gives you a dashboard to manage everything.
 
-> **Not affiliated with Kick.com.** Use at your own risk and follow Kick's terms and the rules of any campaign you join. Only use accounts and cookies you own.
+> **Not affiliated with Kick.com or HyperBeats.** Use it at your own risk and follow Kick's terms plus the rules of any campaign you join. Only use accounts and cookies you own.
 
-## Features
+## Screenshots
 
-- **Automatic campaign watching** — pick games in the dashboard (or `config/settings.json`). The miner finds active campaigns, chooses live channels, and rotates when a channel goes offline or changes category.
-- **Drop + reward auto-claim** — claims completed drop rewards and Daily/Weekly/seasonal reward cases through Kick's web API. Failed claims back off for 10 minutes.
-- **Fallback reward watching** — if no active campaign matches your selected games, the miner watches any eligible active campaign to earn reward-case watch time. It idles once reward cases are complete.
-- **Real watch-time fix for Cloudflare** — the watch browser and chromedriver are copied from the bundled FlareSolverr image, so the browser matches the `cf_clearance` cookie it receives. The worker also detects the `"Just a moment..."` challenge page, skips video playback attempts there, does not count elapsed time while challenged, and restarts/refreshes clearance when needed.
-- **Dashboard on `:8899`** — dark four-tab UI (`Progress`, `Inventory`, `Games`, `Settings`) with live state, pause menu, queue controls, reward/streak cards, claim history, CSV export, game priority, webhook test, and connections.
-- **One-click cookie import** — paste or upload a Cookie-Editor JSON export from the `Settings` tab. Login cookies are merged over the existing Cloudflare jar, the old jar is backed up, and the running miner reloads watchers without a restart.
-- **Discord webhook alerts** — embeds for drop/reward claims, failed claims, connection requirements, session failures, and recoveries, with per-trigger toggles.
-- **Single container** — dashboard and miner run together under `entrypoint.sh`. No VNC, desktop, or Tkinter needed.
+Progress tab:
+
+![Progress tab](docs/screenshots/progress.jpg)
+
+Settings tab:
+
+![Settings tab](docs/screenshots/settings.png)
+
+## What it does
+
+- **Watches campaigns for you.** Pick games in the dashboard or edit `config/settings.json`. The miner finds active campaigns, picks live channels, and moves to another channel if the current one goes offline or changes category.
+- **Claims drops and reward cases.** Finished drops and Daily/Weekly/seasonal reward cases are claimed through Kick's web API. Failed claims wait 10 minutes before retrying.
+- **Keeps reward watch time going.** If none of your selected games has an active campaign, the miner can watch another eligible campaign until the reward cases are done. Then it idles until something changes.
+- **Handles Cloudflare properly.** The watch browser and chromedriver come from the same FlareSolverr image that solves the challenge. That way the browser matches the `cf_clearance` cookie it receives. The worker also spots the `"Just a moment..."` page, stops counting watch time while challenged, and refreshes clearance when needed.
+- **Ships with a dashboard on `:8899`.** It has four tabs: Progress, Inventory, Games, and Settings. You get live status, pause controls, queue controls, reward and streak cards, claim history, CSV export, game priority, webhook testing, and connection info.
+- **Imports cookies in one step.** Paste or upload a Cookie-Editor JSON export from the Settings tab. Login cookies are merged over the existing Cloudflare cookies, the old cookie jar is backed up first, and watchers reload without a container restart.
+- **Sends Discord alerts.** Optional webhook embeds cover claimed drops, claimed rewards, failed claims, missing connections, session failures, and recoveries. Each trigger can be toggled on or off.
+- **Runs in one container.** The dashboard and miner start together through `entrypoint.sh`. No VNC, desktop session, or Tkinter needed.
 
 ## Requirements
 
 - Docker Engine with Compose v2 (`docker compose version`)
-- About 1.5–2 GB free RAM: FlareSolverr plus roughly 300–500 MB per active Chrome watcher (`max_campaigns`)
+- About 1.5 to 2 GB of free RAM. FlareSolverr uses some, and each active Chrome watcher uses roughly 300 to 500 MB depending on `max_campaigns`.
 - Outbound HTTPS access to `kick.com`, `web.kick.com`, `ghcr.io`, `pypi.org`, `deb.debian.org`, and optionally `discord.com`
-- A Kick account and a browser with the [Cookie-Editor](https://cookie-editor.com/) extension to export your session cookies
-- No Python or Chrome install on the host — everything runs in the container
+- A Kick account and a browser with the [Cookie-Editor](https://cookie-editor.com/) extension so you can export your session cookies
+- No Python or Chrome install needed on the host. Everything runs in the container.
 
 ## Quick start
 
@@ -31,7 +41,7 @@ This is a **fork of [HyperBeats/KickDropsMiner](https://github.com/HyperBeats/Ki
 git clone https://github.com/tazmoffatt/KickDropsMiner.git
 cd KickDropsMiner
 
-# Optional: copy the starter settings file, or edit everything later in the UI.
+# Optional: start from the example settings file, or just edit things later in the UI.
 mkdir -p config
 cp settings.example.json config/settings.json
 
@@ -41,15 +51,15 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-The first build takes a few minutes. Open the dashboard:
+The first build takes a few minutes. Once it finishes, open:
 
 ```text
 http://localhost:8899
 ```
 
-Replace `localhost` with your server's LAN IP when running on another machine.
+If it runs on another machine, replace `localhost` with that machine's LAN IP.
 
-On first start the miner creates `config/`, starts FlareSolverr, solves Cloudflare, and fetches active campaigns. Logs look like this:
+On first start, the miner creates `config/`, starts FlareSolverr, solves Cloudflare, and fetches active campaigns. You can follow the logs with:
 
 ```bash
 docker compose logs -f kickdropsminer
@@ -64,89 +74,92 @@ active campaigns seen: ...
 
 ### 1. Import your Kick cookies
 
-Drops are only credited to a logged-in account. The easiest way to sign in is the dashboard:
+Drops only count on a logged-in account. The easiest way to sign in is through the dashboard:
 
-1. Open `http://localhost:8899` and go to **Settings → Account & Session**.
+1. Open `http://localhost:8899` and go to **Settings > Account & Session**.
 2. Sign in at `kick.com` in your normal browser.
-3. Open **Cookie-Editor** on the `kick.com` tab, choose **Export → JSON**, then either:
+3. Open **Cookie-Editor** on the `kick.com` tab, choose **Export > JSON**, then either:
    - click **Import Cookies** and load the exported `.json` file, or
    - paste the JSON into the box and click **Import Cookies**.
-4. Wait up to ~15 seconds. The status pill should switch to **Connected** and show your Kick username. If a watcher was already running, it restarts with the new cookies.
+4. Wait around 15 seconds. The status pill should switch to **Connected** and show your Kick username. If a watcher was already running, it restarts with the new cookies.
 
-The miner keeps existing Cloudflare cookies, replaces only Kick login cookies (`session_token`, `kick_session`, `KP_UIDz`, `KP_UIDz-ssn`, `_iidt`), and saves a timestamped backup of the previous jar first.
+The miner keeps existing Cloudflare cookies and replaces only the Kick login cookies (`session_token`, `kick_session`, `KP_UIDz`, `KP_UIDz-ssn`, `_iidt`). It also saves a timestamped backup of the previous jar before changing anything.
 
-**Do not put cookies or webhook URLs in `.env`.** `.env` is only used for optional Compose values like `TZ`. Environment variables leak into `docker inspect` output and process listings. Cookies and settings are stored in `config/`, mode `0600` for secret files.
+**Do not put cookies or webhook URLs in `.env`.** `.env` is only for optional Compose values like `TZ`. Environment variables show up in `docker inspect` and process listings. Cookies and settings live in `config/`, and secret files are saved with mode `0600`.
 
 <details>
 <summary>Advanced: pre-seed the cookie jar from the command line</summary>
 
-If you prefer not to use the UI, place a Cookie-Editor JSON export at `config/cookies/kick.com.json` before the container's first start. On startup the miner refreshes Cloudflare clearance and overlays the login cookies from that file. You can also place a raw export at `config/cookies/cookie-editor.json` when no jar exists yet. The dashboard import is safer and works without restarting the stack.
+If you would rather skip the UI, put a Cookie-Editor JSON export at `config/cookies/kick.com.json` before the container's first start. On startup the miner refreshes Cloudflare clearance and overlays the login cookies from that file. You can also put a raw export at `config/cookies/cookie-editor.json` if no jar exists yet. The dashboard import is safer and works without restarting the stack.
 
-Never commit `config/` to git. It contains live session cookies and backups.
+Never commit `config/` to git. It holds live session cookies and backups.
 </details>
 
-### 2. Pick games
+### 2. Pick your games
 
-Go to **Games** and add, enable, disable, or reorder games. Active campaigns appear on the **Progress** tab and in the queue. If you only want reward-case watch time, leave fallback watching enabled in **Settings**; the miner will pick an eligible active campaign whenever none of your selected games has one.
+Go to **Games** and add, enable, disable, or reorder games. Active campaigns show up on the **Progress** tab and in the queue. If you only care about reward-case watch time, leave fallback watching enabled in **Settings**. The miner will pick another eligible active campaign whenever none of your selected games has one.
 
 ### 3. Optional: Discord webhook
 
-In **Settings**, paste a Discord webhook URL (`https://discord.com/api/webhooks/...`), click **Test Webhook**, then **Save Settings**. Only Discord webhook hosts are accepted. Toggle the alert types you want.
+In **Settings**, paste a Discord webhook URL (`https://discord.com/api/webhooks/...`), click **Test Webhook**, then **Save Settings**. Only Discord webhook hosts are accepted. Toggle whichever alerts you want.
 
 ## Dashboard
 
-| Tab | What it shows / does |
+| Tab | What it shows and does |
 |---|---|
-| **Progress** | Now Watching card (campaign, channel, fallback/priority badge, live/idle/paused state, elapsed watch time), Switch Channel and Force Refresh buttons, reward-case progress with reset countdowns, and the drops queue with reorder/ignore controls. |
+| **Progress** | The Now Watching card with campaign, channel, fallback/priority badge, live/idle/paused state, and elapsed watch time. Also has Switch Channel and Force Refresh buttons, reward-case progress with reset countdowns, and the drops queue with reorder and ignore controls. |
 | **Inventory** | Claimed items and reward-case history with type filters, search, and CSV export. |
-| **Games** | Priority list with enable/disable, reorder, remove, and add-from-active-campaigns or custom game names. |
-| **Settings** | Concurrent watcher slots, heartbeat interval, auto-claim toggles, fallback watching, Discord webhook + test, alert triggers, linked accounts/connections, Kick session status, **Import Cookies**, re-authenticate link, and Disconnect/Logout. |
+| **Games** | Your priority list with enable/disable, reorder, remove, and add options for active campaign games or custom game names. |
+| **Settings** | Watcher slots, heartbeat interval, auto-claim toggles, fallback watching, Discord webhook and test button, alert triggers, linked accounts and connections, Kick session status, **Import Cookies**, re-authenticate link, and Disconnect/Logout. |
 
-The header status pill reports Kick session + account state. The **Pause** menu offers 10 minutes, 1 hour, until tomorrow, or until manual resume. Header and banner controls reflect settings hot-reloaded from `config/settings.json`.
+The header status pill shows Kick session and account state. The **Pause** menu lets you pause for 10 minutes, 1 hour, until tomorrow, or until you resume manually. Header and banner controls follow settings from `config/settings.json`, which the runner reloads without a restart.
 
-The **Accounts & Connections** card only marks a campaign service as **Needs connection** when Kick reports it unlinked or a drop claim fails with a `connect_url`. Services whose link state is not reported stay neutral as **Link available**; the Games tab shows active campaign counts only.
+The **Accounts & Connections** card only marks a campaign service as **Needs connection** when Kick reports it unlinked or a drop claim fails with a `connect_url`. If Kick does not report a link state, the service stays neutral as **Link available**. The Games tab only shows active campaign counts, not link badges.
 
 ## How it works
 
 ```text
-Browser / API  ──▶  kickdropsminer :8899  (dashboard + API)
-                         │
-                         ├── runner.py        campaign loop, watchers, claims, webhook
-                         └── Selenium Chrome  (headless, one profile per watcher)
-                                  │  uses cookies + UA written by runner
-                                  ▼
-                         flaresolverr :8191   solves Cloudflare, returns cookies + UA
+Browser / Kick API
+        |
+        v
+ kickdropsminer :8899  (dashboard + API)
+   |-- runner.py        campaign loop, watchers, claims, webhook
+   `-- Selenium Chrome  headless, one profile per watcher
+              |
+              | uses cookies + User-Agent written by runner
+              v
+       flaresolverr :8191  solves Cloudflare, returns cookies + User-Agent
 ```
 
-- **Cloudflare clearance** — `runner.py` asks FlareSolverr to load `https://kick.com`. FlareSolverr returns its cookies and exact `User-Agent`; the runner writes `config/user_agent.txt` and merges clearance cookies into `config/cookies/kick.com.json` while preserving login cookies. Clearance is refreshed at startup (retrying until FlareSolverr is reachable), every 30 minutes, and when a worker reports a challenge.
-- **Matching browser version** — the watch browser is not Debian's Chromium. `Dockerfile` copies `/usr/lib/chromium` and `/app/chromedriver` from the FlareSolverr image into `/opt/chrome152` and `/opt/chromedriver152`. A `cf_clearance` cookie is tied to the browser build as well as IP/User-Agent; loading it into a different Chromium triggers `"Just a moment..."`.
-- **Watch loop** — each watcher loads the full cookie jar, sets a per-watcher profile directory, mutes/hides the player, calls `video.play()` when the video is paused, and keeps playback running. It checks the page title every 15 seconds. If the page is a Cloudflare challenge, the worker does **not** increment `elapsed_seconds`; after the second hit it exits with `ended_because_challenge`, and the runner refreshes clearance and restarts it.
-- **Progress + claims** — every `heartbeat_seconds`, the runner reads Kick's progress and reward-challenge APIs with the stored session. Completed drops are claimed with `POST https://web.kick.com/api/v1/drops/claim`; completed reward cases with `POST https://web.kick.com/api/v1/gamification/challenges/{id}/claim`.
-- **Fallback** — when no selected-game campaign is active and `fallback_games` is enabled, the runner picks an active campaign (preferring ones without a required `connect_url`) until all reward cases are claimed/claimable/complete. It then idles until a campaign matches, a reward resets, or you add games.
-- **Hot reload** — `config/settings.json` changes apply within one 15-second loop tick. Cookie-jar login changes (dashboard import or logout) are detected from a hash of login cookie values, so watchers restart and the session is rechecked without restarting the container.
+- **Cloudflare clearance.** `runner.py` asks FlareSolverr to load `https://kick.com`. FlareSolverr returns its cookies and exact `User-Agent`. The runner writes `config/user_agent.txt` and merges clearance cookies into `config/cookies/kick.com.json` while keeping your login cookies. Clearance is refreshed at startup (retrying until FlareSolverr is reachable), every 30 minutes, and whenever a worker reports a challenge.
+- **Matching browser version.** The watch browser is not Debian's Chromium. The `Dockerfile` copies `/usr/lib/chromium` and `/app/chromedriver` from the FlareSolverr image into `/opt/chrome152` and `/opt/chromedriver152`. A `cf_clearance` cookie is tied to the browser build as well as the IP and User-Agent, so loading it in a different Chromium triggers the `"Just a moment..."` page again.
+- **Watch loop.** Each watcher loads the full cookie jar, sets up its own profile directory, mutes and hides the player, calls `video.play()` when the video is paused, and keeps playback running. It checks the page title every 15 seconds. On a Cloudflare challenge page, the worker does not add to `elapsed_seconds`. After the second hit it exits with `ended_because_challenge`, and the runner refreshes clearance and restarts it.
+- **Progress and claims.** Every `heartbeat_seconds`, the runner reads Kick's progress and reward-challenge APIs with the stored session. Finished drops are claimed with `POST https://web.kick.com/api/v1/drops/claim`. Finished reward cases are claimed with `POST https://web.kick.com/api/v1/gamification/challenges/{id}/claim`.
+- **Fallback watching.** When no selected-game campaign is active and `fallback_games` is enabled, the runner picks an active campaign (preferring ones without a required `connect_url`) until all reward cases are claimed, claimable, or complete. Then it idles until a campaign matches, a reward resets, or you add games.
+- **Hot reload.** Changes to `config/settings.json` apply within one 15-second loop tick. Login cookie changes from dashboard import or logout are detected with a hash of the login cookie values, so watchers restart and the session is checked again without restarting the container.
 
 ## Configuration
 
-`config/settings.json` is created/managed by the dashboard. You can also edit it while the container is stopped or let the runner hot-reload it. Start from [`settings.example.json`](settings.example.json).
+The dashboard creates and manages `config/settings.json`. You can also edit it while the container is stopped, or let the runner hot-reload it. Start from [`settings.example.json`](settings.example.json).
 
 | Key | Default | Description |
 |---|---|---|
-| `games` | `["Fortnite", "Counter-Strike 2"]` | Games to mine. Matching is case-insensitive against campaign game name/slug. |
-| `max_campaigns` | `3` | Maximum simultaneous watcher slots/Chrome instances (UI clamps 1–8). Each watcher uses roughly 300–500 MB RAM. |
-| `refresh_minutes` | `30` | Campaign refresh interval (UI clamps 5–240). |
-| `heartbeat_seconds` | `60` | Progress, claim, reward, and connection check interval (UI clamps 30–180). |
-| `auto_claim` | `true` | Automatically claim completed drop rewards. |
-| `auto_claim_rewards` | `true` | Automatically claim completed Daily/Weekly/seasonal reward cases. |
-| `fallback_games` | `true` | Watch another active campaign when no selected game matches, while reward cases still need watch time. |
-| `discord_webhook` | `""` | Discord webhook URL for alerts. Leave empty to disable. |
+| `games` | `["Fortnite", "Counter-Strike 2"]` | Games to mine. Matching is case-insensitive against the campaign game name or slug. |
+| `max_campaigns` | `3` | Maximum simultaneous watcher slots and Chrome instances. The UI allows 1 to 8. Each watcher uses roughly 300 to 500 MB of RAM. |
+| `refresh_minutes` | `30` | How often campaigns are refreshed. The UI allows 5 to 240. |
+| `heartbeat_seconds` | `60` | Progress, claim, reward, and connection check interval. The UI allows 30 to 180. |
+| `auto_claim` | `true` | Automatically claim finished drop rewards. |
+| `auto_claim_rewards` | `true` | Automatically claim finished Daily/Weekly/seasonal reward cases. |
+| `fallback_games` | `true` | Watch another active campaign when no selected game matches, as long as reward cases still need watch time. |
+| `discord_webhook` | `""` | Discord webhook URL for alerts. Leave empty to turn alerts off. |
 | `notify_on_drop_claim` | `true` | Post when a drop claim succeeds or fails. |
 | `notify_on_reward_claim` | `true` | Post when a reward case is claimed or fails. |
-| `notify_on_disconnect` | `true` | Post on Kick session/progress failures and recovery. |
-| `notify_on_new_campaign` | `false` | Post when a new active campaign is discovered. |
-| `paused_until` | `0` | Unix timestamp until pause, `-1` for manual pause, `0` for running. Managed by the Pause menu. |
-| `disabled_games` | `[]` | Games shown in your list but skipped by the miner. |
+| `notify_on_disconnect` | `true` | Post on Kick session or progress failures, and when things recover. |
+| `notify_on_new_campaign` | `false` | Post when a new active campaign shows up. |
+| `paused_until` | `0` | Unix timestamp for a timed pause, `-1` for manual pause, or `0` when running. Managed by the Pause menu. |
+| `disabled_games` | `[]` | Games that stay in your list but are skipped by the miner. |
 | `ignored_campaigns` | `[]` | Campaign IDs removed from the queue. |
-| `campaign_priority` | `[]` | Campaign IDs in preferred watch order. |
+| `campaign_priority` | `[]` | Campaign IDs in your preferred watch order. |
 | `flaresolverr_url` | `$FLARESOLVERR_URL` | Optional override. Compose sets `http://flaresolverr:8191/v1`. |
 
 Environment variables:
@@ -162,24 +175,24 @@ Environment variables:
 
 ## Data and backups
 
-The compose file bind-mounts `./config` to `/config`:
+The Compose file bind-mounts `./config` to `/config`:
 
 ```text
 config/
-├── settings.json            # games, thresholds, alert settings, webhook URL (mode 0600)
-├── status.json              # live snapshot read by the dashboard
-├── campaigns.json           # active campaign game counts for the UI
-├── command.json             # transient UI → runner commands (refresh/switch channel)
-├── user_agent.txt           # FlareSolverr User-Agent used by watch Chrome
-├── cookies/
-│   ├── kick.com.json        # merged Cloudflare + login cookies (mode 0600)
-│   └── kick.com.json.bak.*  # timestamped backups from import/logout (mode 0600)
-└── chrome_data/chrome_*/    # temporary per-watcher Chrome profiles
+  settings.json            games, thresholds, alert settings, webhook URL (mode 0600)
+  status.json              live snapshot read by the dashboard
+  campaigns.json           active campaign game counts for the UI
+  command.json             short-lived UI to runner commands (refresh / switch channel)
+  user_agent.txt           FlareSolverr User-Agent used by the watch Chrome
+  cookies/
+    kick.com.json          merged Cloudflare and login cookies (mode 0600)
+    kick.com.json.bak.*    timestamped backups from import or logout (mode 0600)
+  chrome_data/chrome_*/    temporary per-watcher Chrome profiles
 ```
 
-- **Backups** are taken automatically before cookie import and logout. Keep them private: they contain cookies for your Kick session.
-- **Reset a stuck browser** by stopping the stack and deleting `config/chrome_data/` only. Do not delete `cookies/` unless you intend to log in again.
-- **Logout** from the dashboard clears only Kick login cookies (keeping Cloudflare cookies) and backs up the jar first.
+- **Backups** are created automatically before cookie import and logout. Keep them private because they contain your Kick session cookies.
+- **Reset a stuck browser** by stopping the stack and deleting only `config/chrome_data/`. Do not delete `cookies/` unless you want to log in again.
+- **Logout** from the dashboard clears only Kick login cookies, keeps Cloudflare cookies, and backs up the jar first.
 
 ## Updating
 
@@ -188,22 +201,22 @@ git pull
 docker compose up -d --build --force-recreate
 ```
 
-The browser build copied from FlareSolverr updates automatically on rebuild. If you change the image tag or pin FlareSolverr to an older version, rebuild the miner image too so Chromium/chromedriver stay matched.
+The browser copy from FlareSolverr updates automatically when you rebuild. If you change the FlareSolverr image tag or pin it to an older version, rebuild the miner image too so Chromium and chromedriver stay matched.
 
 ## Troubleshooting
 
-| Symptom | Fix |
+| Problem | Fix |
 |---|---|
-| Dashboard shows **Disconnected** or `session rejected` | Import fresh Kick cookies from **Settings → Account & Session**. Export from a logged-in `kick.com` tab with Cookie-Editor, then wait one loop tick (~15 s). |
-| Logs show `"Just a moment..."` / challenge | Confirm the bundled `flaresolverr` service is running: `docker compose ps` and `docker compose logs flaresolverr`. Rebuild the miner so it picks up the same Chrome as FlareSolverr: `docker compose up -d --build --force-recreate`. |
-| `clearance refreshed via flaresolverr` repeats/fails | FlareSolverr may still be starting or timed out. Check `docker compose logs flaresolverr`; initial solve can take 10–30 seconds. |
-| Playback runs but reward progress stays at `0` or `6` | Check the **Connected** pill and account name. If logged out, import cookies. If connected, open the dashboard Progress tab and verify the watcher is not on a challenge page; check `docker compose logs --tail=50 kickdropsminer`. |
-| `No active campaign matches selected games` | Add/enable games in **Games**, or enable **Fallback watching** so any active campaign earns reward-case watch time while cases remain. If reward cases are complete, idling is expected until they reset. |
-| Claim failed with `APP_NOT_CONNECTED` | The campaign requires a linked game/publisher account. Open **Settings → Accounts & Connections** and connect it, then let the next progress check retry (failed claims cool down 10 minutes). |
-| Recent campaigns changed but UI is stale | Click **Force Refresh** on Progress, or wait for `refresh_minutes`. |
-| Port 8899 already in use | Change the host side of `ports` in `compose.yaml`, for example `"18899:8899"`. |
-| Login endpoint returns HTTP 429 | Use the Cookie-Editor import flow instead of automating Kick login. Wait before retrying manual login on the same IP. |
-| Container exits or dashboard missing | Run `docker compose logs --tail=100 kickdropsminer`. Check `entrypoint.sh` can start both processes and that `./config` is writable. |
+| Dashboard shows **Disconnected** or `session rejected` | Import fresh Kick cookies from **Settings > Account & Session**. Export them from a logged-in `kick.com` tab with Cookie-Editor, then wait one loop tick (about 15 seconds). |
+| Logs show `"Just a moment..."` or a challenge | Check the bundled `flaresolverr` service with `docker compose ps` and `docker compose logs flaresolverr`. Rebuild the miner so it uses the same Chrome as FlareSolverr: `docker compose up -d --build --force-recreate`. |
+| `clearance refreshed via flaresolverr` repeats or fails | FlareSolverr may still be starting or timed out. Check `docker compose logs flaresolverr`. The first solve can take 10 to 30 seconds. |
+| Playback runs but reward progress stays at `0` or `6` | Check the **Connected** pill and account name. If you are logged out, import cookies. If you are connected, check the Progress tab and make sure the watcher is not on a challenge page. Also check `docker compose logs --tail=50 kickdropsminer`. |
+| `No active campaign matches selected games` | Add or enable games in **Games**, or turn on fallback watching so any active campaign can earn reward-case watch time while cases remain. Idling is expected when reward cases are complete. |
+| Claim failed with `APP_NOT_CONNECTED` | The campaign needs a linked game or publisher account. Open **Settings > Accounts & Connections**, connect it, and let the next progress check retry. Failed claims wait 10 minutes before retrying. |
+| Recent campaigns changed but UI is stale | Click **Force Refresh** on the Progress tab, or wait for `refresh_minutes`. |
+| Port 8899 is already in use | Change the host side of `ports` in `compose.yaml`, for example `"18899:8899"`. |
+| Login endpoint returns HTTP 429 | Use the Cookie-Editor import flow instead of automating Kick login. Wait a bit before retrying manual login from the same IP. |
+| Container exits or dashboard is missing | Run `docker compose logs --tail=100 kickdropsminer`. Make sure `entrypoint.sh` can start both processes and that `./config` is writable. |
 
 Useful commands:
 
@@ -217,13 +230,13 @@ docker compose down
 
 ## Security
 
-**The dashboard has no built-in user authentication.** Anyone who can reach `:8899` can import cookies, view account/campaign state, change settings, and read the saved Discord webhook from the Settings form. Run it on a trusted LAN only, or put it behind a VPN or an authenticating reverse proxy. Never port-forward `8899` to the public internet.
+**The dashboard has no built-in authentication.** Anyone who can reach `:8899` can import cookies, see account and campaign state, change settings, and read the saved Discord webhook from the Settings form. Keep it on a trusted LAN, or put it behind a VPN or an authenticating reverse proxy. Never port-forward `8899` to the public internet.
 
-- Treat `config/` as secret material: it holds live Kick session cookies, cookie backups, settings, and optionally a Discord webhook URL.
-- Do not commit `.env`, `config/`, `backups/`, or logs. `.gitignore` and `.dockerignore` exclude runtime data from git and from the build context.
-- The dashboard API accepts Cookie-Editor JSON only from `kick.com` domains and requires `session_token`. Imported values are never written to container logs or returned in API responses.
+- Treat `config/` as secret. It holds live Kick session cookies, cookie backups, settings, and optionally a Discord webhook URL.
+- Do not commit `.env`, `config/`, `backups/`, or logs. `.gitignore` and `.dockerignore` keep runtime data out of git and out of the build context.
+- The dashboard API only accepts Cookie-Editor JSON from `kick.com` domains and requires `session_token`. Imported values are never written to container logs or returned in API responses.
 - Webhook URLs must be HTTPS `discord.com` or `discordapp.com` URLs under `/api/webhooks/`.
-- Prefer a dedicated Kick account for automation if you are concerned about account risk.
+- Prefer a dedicated Kick account for automation if you want to limit account risk.
 
 ## Development
 
@@ -235,9 +248,9 @@ python tests/test_kdm_fallback.py
 python tests/test_kdm_claim.py
 ```
 
-- `tests/test_kdm_ui.py` starts the dashboard on a temporary config directory and checks settings, pause/resume, queue actions, webhook validation, cookie import, backups, logout, and static assets.
-- `tests/test_kdm_fallback.py` covers fallback selection, reward-idle helpers, FlareSolverr env handling, and cookie-change signatures.
-- `tests/test_kdm_claim.py` stubs Kick progress/challenge APIs and verifies drop/reward auto-claim, cooldown, and off switches.
+- `tests/test_kdm_ui.py` starts the dashboard with a temporary config directory and checks settings, pause/resume, queue actions, webhook validation, cookie import, backups, logout, and static assets.
+- `tests/test_kdm_fallback.py` covers fallback selection, reward idle helpers, FlareSolverr env handling, cookie change signatures, and connection status handling.
+- `tests/test_kdm_claim.py` stubs Kick progress and challenge APIs and checks drop/reward auto-claim, cooldown, and off switches.
 
 Build the image directly:
 
@@ -249,21 +262,21 @@ Repository layout:
 
 ```text
 .
-├── app/                 # vendored upstream core (Selenium worker, API, helpers); patched for headless use
-├── ui/                  # dashboard.html, app.js, ui.py (dashboard + HTTP API)
-├── runner.py            # campaign loop, watchers, claims, Discord webhook, status snapshots
-├── entrypoint.sh        # starts dashboard + runner
-├── Dockerfile           # Chromium 152 from FlareSolverr + Python 3.12
-├── compose.yaml         # miner + bundled FlareSolverr
-├── settings.example.json
-└── tests/
+app/                 vendored upstream core (Selenium worker, API, helpers), patched for headless use
+ui/                  dashboard.html, app.js, ui.py (dashboard and HTTP API)
+runner.py            campaign loop, watchers, claims, Discord webhook, status snapshots
+entrypoint.sh        starts the dashboard and runner
+Dockerfile           Chromium 152 from FlareSolverr plus Python 3.12
+compose.yaml         miner and bundled FlareSolverr
+settings.example.json
+tests/
 ```
 
-## Credits & license
+## Credits and license
 
-**Original project:** [HyperBeats/KickDropsMiner](https://github.com/HyperBeats/KickDropsMiner) by HyperBeats and contributors. All original application code, worker logic, and Kick API integration come from that project. This repository is a GitHub fork so upstream attribution and history are preserved.
+**Original project:** [HyperBeats/KickDropsMiner](https://github.com/HyperBeats/KickDropsMiner) by HyperBeats and contributors. The original app code, worker logic, and Kick API integration come from that project. This repo is a GitHub fork, so upstream attribution and history stay intact.
 
-**What this fork adds/changes:**
+**What this fork adds or changes:**
 
 - Headless Docker image and single-container entrypoint (`Dockerfile`, `entrypoint.sh`, `compose.yaml`)
 - Bundled FlareSolverr service and Chromium/chromedriver version matching
@@ -273,4 +286,4 @@ Repository layout:
 - Web dashboard and API (`ui/`)
 - Secure Cookie-Editor import, account/session controls, and tests
 
-**License:** Upstream `HyperBeats/KickDropsMiner` does not include a `LICENSE` file. This fork does not claim ownership of upstream code and adds no license terms over it. If you plan to redistribute or use this commercially, ask the upstream author to add a license first, and follow it once available. Third-party dependencies (Selenium, Chromium, FlareSolverr, Python packages) remain under their own licenses.
+**License:** Upstream `HyperBeats/KickDropsMiner` does not include a `LICENSE` file. This fork does not claim ownership of upstream code and adds no license terms over it. If you want to redistribute it or use it commercially, ask the upstream author to add a license first and follow it once available. Third-party dependencies (Selenium, Chromium, FlareSolverr, Python packages) keep their own licenses.
