@@ -15,6 +15,18 @@
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+  function safeIconUrl(url) {
+    if (!url) return '';
+    try {
+      const parsed = new URL(url, window.location.href);
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== 'https:' || !(host === 'kick.com' || host.endsWith('.kick.com'))) return '';
+      return parsed.href;
+    } catch (err) {
+      return '';
+    }
+  }
+
   function showToast(message, type = 'info') {
     const container = $('toastContainer');
     if (!container) return;
@@ -367,6 +379,13 @@
       } else if (claimable) {
         rightTop = '<span class="text-kick-amber">Claimable</span>';
       }
+      const rewardIcon = safeIconUrl(item.icon);
+      const winnerHtml = claimed && item.winner
+        ? `<div class="flex items-center gap-2 mt-2">
+            ${rewardIcon ? `<img src="${esc(rewardIcon)}" alt="" loading="lazy" class="w-8 h-11 rounded bg-kick-bg border border-kick-border object-contain p-0.5 shrink-0" />` : ''}
+            <span class="text-[11px] font-mono text-kick-muted truncate">${esc(item.winner)}</span>
+          </div>`
+        : '';
       return `
         <div class="p-3.5 rounded-md bg-kick-bg border border-kick-border">
           <div class="flex items-center justify-between gap-2 mb-1.5">
@@ -383,6 +402,7 @@
             <span class="text-kick-text">${esc(rewardProgressText(item, claimed ? 100 : pct))}</span>
             <span class="text-kick-dim">${esc(resetText)}</span>
           </div>
+          ${winnerHtml}
         </div>`;
     }).join('');
   }
@@ -507,6 +527,7 @@
       return {
         id: `${claim.time || 0}-${idx}`,
         name,
+        icon: claim.icon || '',
         game,
         type,
         date: fmtDate(claim.time),
@@ -560,13 +581,17 @@
         'text-kick-amber';
       const statusTitle = item.detail ? ` title="${esc(item.detail)}"` : '';
       const nameExtra = item.connectUrl ? ` <a href="${esc(item.connectUrl)}" target="_blank" rel="noopener" class="text-kick-amber underline text-[11px]">Connect</a>` : '';
+      const iconUrl = safeIconUrl(item.icon);
+      const iconHtml = iconUrl
+        ? `<img src="${esc(iconUrl)}" alt="" loading="lazy" class="w-8 h-10 rounded bg-kick-bg border border-kick-border object-contain p-0.5 shrink-0" />`
+        : `<div class="w-8 h-8 rounded bg-kick-bg border border-kick-border flex items-center justify-center text-kick-muted shrink-0">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+              </div>`;
       return `
         <tr class="hover:bg-kick-hover transition-colors">
           <td class="py-3 px-4">
             <div class="flex items-center gap-3">
-              <div class="w-8 h-8 rounded bg-kick-bg border border-kick-border flex items-center justify-center text-kick-muted shrink-0">
-                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-              </div>
+              ${iconHtml}
               <span class="font-medium text-kick-text text-xs sm:text-sm">${esc(item.name)}${nameExtra}</span>
             </div>
           </td>

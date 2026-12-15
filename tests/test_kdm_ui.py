@@ -121,6 +121,7 @@ try:
     check("app.js", st == 200 and "javascript" in ct and "loadState" in raw and "/api/import-cookies" in raw, f"{st} {ct}")
     check("no misleading Not Linked badge", "Not Linked" not in raw)
     check("connection statuses", "Needs connection" in raw and "Link available" in raw)
+    check("reward winner and icon rendering", "item.winner" in raw and "safeIconUrl" in raw and "item.icon" in raw)
     st, ct, raw = req("/api/state")
     data = json.loads(raw)
     check("state", st == 200 and data["settings"]["games"] == settings["games"] and len(data["active"]) == 3, f"{st}")

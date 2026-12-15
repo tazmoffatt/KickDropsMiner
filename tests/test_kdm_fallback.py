@@ -100,6 +100,37 @@ parsed = runner._org_accounts_from_payload(
 )
 assert parsed == [{"organization_id": "org-x", "organization_name": "Facepunch", "provider": "facepunch"}], parsed
 
+# Reward winner card name and icon are parsed from Kick's challenge data.
+card_url = "https://ext.cdn.kick.com/chat/emotes/cards/AINTNOWAY_Uncommon_card_04547abb30344d2da205b7172180d1fb.png"
+card_winner = {"card_url": card_url, "id": "card1", "rarity": "uncommon", "thumbnail_url": "https://files.kick.com/emotes/5748043/fullsize"}
+assert runner.reward_winner_name({"data": {"winner": card_winner}}) == "Collectible: Uncommon Card - AINTNOWAY"
+assert runner.reward_winner_icon_from_body({"data": {"winner": card_winner}}) == card_url
+assert runner.reward_winner_name({"data": {"winner": {"name": "Kick Large Box"}}}) == "Kick Large Box"
+assert runner.reward_winner_icon({"card_url": "http://evil.test/x.png"}) == ""
+orig_kick_json = runner.kick_json
+runner.kick_json = lambda url, **kw: (
+    200,
+    {
+        "data": [
+            {
+                "id": "c1",
+                "name": "Daily Reward",
+                "recurrence": "daily",
+                "status": "claimed",
+                "claimed_at": "2026-12-15T09:12:56Z",
+                "condition": {"progress": 60, "threshold": 60, "type": "watch_time_minutes"},
+                "window": {"starts_at": "2026-12-15T00:00:00Z", "ends_at": "2026-12-16T00:00:00Z"},
+                "winner": card_winner,
+            }
+        ]
+    },
+)
+parsed_rewards = runner.fetch_reward_challenges()
+runner.kick_json = orig_kick_json
+assert parsed_rewards[0]["winner"] == "Collectible: Uncommon Card - AINTNOWAY", parsed_rewards
+assert parsed_rewards[0]["icon"] == card_url, parsed_rewards
+assert parsed_rewards[0]["claimed_at"] == "2026-12-15T09:12:56Z", parsed_rewards
+
 # Cookie signature changes when login cookies change, not for clearance cookies.
 assert runner.auth_cookie_signature() == ""
 cookie_dir = pathlib.Path(tmp) / "cookies"

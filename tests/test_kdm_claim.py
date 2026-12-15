@@ -110,6 +110,84 @@ assert status["rewards"][0]["status"] == "claimed", status["rewards"]
 assert any(c.get("kind") == "reward" and c["status"] == "claimed" and c["reward"] == "Kick Large Box" for c in status["claims"]), status["claims"]
 print("auto-claim test OK:", claimed_calls, "reward:", reward_claims, status["claims"][0])
 
+# Claim response without winner details falls back to the claimed challenge payload.
+card_url = "https://ext.cdn.kick.com/chat/emotes/cards/AINTNOWAY_Uncommon_card_04547abb30344d2da205b7172180d1fb.png"
+fresh_calls = {"n": 0}
+
+
+def challenges_after_claim():
+    fresh_calls["n"] += 1
+    if fresh_calls["n"] == 1:
+        return [
+            {
+                "id": "c9",
+                "name": "Daily Reward",
+                "recurrence": "daily",
+                "status": "claimable",
+                "progress": 60,
+                "threshold": 60,
+            }
+        ]
+    return [
+        {
+            "id": "c9",
+            "name": "Daily Reward",
+            "recurrence": "daily",
+            "status": "claimed",
+            "progress": 60,
+            "threshold": 60,
+            "claimed_at": "2026-12-15T09:12:56Z",
+            "winner": "Collectible: Uncommon Card - AINTNOWAY",
+            "icon": card_url,
+        }
+    ]
+
+
+orig_fetch_progress = runner.fetch_progress
+runner.fetch_progress = lambda: (True, [])
+runner.fetch_reward_challenges = challenges_after_claim
+runner.claim_reward_challenge = lambda cid: (True, {"data": {"ok": True}})
+runner.RUNTIME["claims"] = []
+runner.RUNTIME["claim_attempts"] = {}
+runner.check_progress({}, [], {"auto_claim": True})
+status = json.load(open(os.path.join(tmp, "status.json")))
+reward_entry = [c for c in status["claims"] if c.get("kind") == "reward"][0]
+assert reward_entry["reward"] == "Collectible: Uncommon Card - AINTNOWAY", reward_entry
+assert reward_entry["icon"] == card_url, reward_entry
+assert reward_entry["challenge_id"] == "c9", reward_entry
+assert status["rewards"][0]["winner"] == "Collectible: Uncommon Card - AINTNOWAY", status["rewards"]
+print("reward winner fallback OK:", reward_entry)
+
+# Existing generic reward claim records are backfilled from claimed challenges.
+claims = [
+    {
+        "time": 1797325975,
+        "kind": "reward",
+        "recurrence": "daily",
+        "campaign": "Daily Reward",
+        "reward": "Reward case",
+        "status": "claimed",
+    }
+]
+assert runner.backfill_reward_claims(
+    [
+        {
+            "id": "c9",
+            "name": "Daily Reward",
+            "recurrence": "daily",
+            "status": "claimed",
+            "claimed_at": "2026-12-15T09:12:56Z",
+            "winner": "Collectible: Uncommon Card - AINTNOWAY",
+            "icon": card_url,
+        }
+    ],
+    claims,
+) == 1
+assert claims[0]["reward"] == "Collectible: Uncommon Card - AINTNOWAY", claims
+assert claims[0]["icon"] == card_url and claims[0]["challenge_id"] == "c9", claims
+print("reward claim backfill OK:", claims[0])
+runner.fetch_progress = orig_fetch_progress
+
 # Failure path with connect_url, and cooldown prevents rapid repeat.
 claimed_calls.clear()
 runner.RUNTIME["claims"] = []
