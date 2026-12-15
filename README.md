@@ -39,20 +39,20 @@ Settings tab:
 
 ## Quick start
 
+No git clone needed. Download `compose.yaml` and start the stack:
+
 ```bash
-git clone https://github.com/tazmoffatt/KickDropsMiner.git
-cd KickDropsMiner
+mkdir kickdropsminer
+cd kickdropsminer
+curl -fsSLO https://raw.githubusercontent.com/tazmoffatt/KickDropsMiner/main/compose.yaml
 
-# Optional: start from the example settings file, or just edit things later in the UI.
-mkdir -p config
-cp settings.example.json config/settings.json
+# Optional: set your timezone or pin a release tag (see .env.example).
+curl -fsSLo .env https://raw.githubusercontent.com/tazmoffatt/KickDropsMiner/main/.env.example
 
-# Optional: set your timezone for logs and pause presets.
-cp .env.example .env
-
-# Optional: pin a release tag in .env instead of latest (KDM_TAG=2.0.3).
 docker compose up -d
 ```
+
+`compose.yaml` pulls `tylermoffatt/kickdropsminer:${KDM_TAG:-latest}`. To pin a release, set `KDM_TAG=2.0.3` in `.env` before starting. To use GHCR instead of Docker Hub, change the `image:` line in `compose.yaml` to `ghcr.io/tazmoffatt/kickdropsminer:${KDM_TAG:-latest}`.
 
 The first start pulls the published image and starts both services. Once it finishes, open:
 
