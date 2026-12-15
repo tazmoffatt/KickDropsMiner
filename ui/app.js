@@ -27,6 +27,49 @@
     }
   }
 
+  function isSafeGithubUrl(url) {
+    if (!url) return false;
+    try {
+      const parsed = new URL(url, window.location.href);
+      const host = parsed.hostname.toLowerCase();
+      return parsed.protocol === 'https:' && (host === 'github.com' || host.endsWith('.github.com'));
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function renderVersion(info) {
+    if (!info) return;
+    const current = String(info.version || info.current || '').replace(/^v/i, '');
+    const versionEl = $('appVersion');
+    if (versionEl) versionEl.textContent = current ? `v${current}` : 'unknown';
+    const updateEl = $('updateAvailable');
+    if (updateEl) {
+      if (info.update_available && isSafeGithubUrl(info.release_url)) {
+        updateEl.href = info.release_url;
+        const latest = String(info.latest || info.latest_tag || '').replace(/^v/i, '');
+        const latestEl = $('latestVersion');
+        if (latestEl) latestEl.textContent = latest ? `v${latest}` : 'new release';
+        updateEl.title = info.latest_name ? `Open ${info.latest_name}` : 'Open latest release';
+        updateEl.classList.remove('hidden');
+        updateEl.classList.add('inline-flex');
+      } else {
+        updateEl.classList.add('hidden');
+        updateEl.classList.remove('inline-flex');
+      }
+    }
+    const githubEl = $('githubLink');
+    if (githubEl && isSafeGithubUrl(info.github_url)) githubEl.href = info.github_url;
+  }
+
+  async function loadVersion() {
+    try {
+      renderVersion(await api('/api/version'));
+    } catch (_) {
+      // Version footer is optional; leave static fallback link in place.
+    }
+  }
+
   function showToast(message, type = 'info') {
     const container = $('toastContainer');
     if (!container) return;
@@ -1163,6 +1206,8 @@
   // Initial load + tab from hash.
   const initialTab = (window.location.hash || '#progress').replace('#', '');
   if (['progress', 'inventory', 'games', 'settings'].includes(initialTab)) setActiveTab(initialTab);
+  loadVersion();
   loadState(true);
   setInterval(() => loadState(false), 60000);
+  setInterval(loadVersion, 1800000);
 })();

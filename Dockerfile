@@ -47,7 +47,7 @@ RUN pip install --no-cache-dir \
       undetected-chromedriver \
       requests
 
-COPY runner.py entrypoint.sh /opt/kickdropsminer/
+COPY runner.py entrypoint.sh VERSION /opt/kickdropsminer/
 COPY ui/ /opt/kickdropsminer/ui/
 RUN chmod +x /opt/kickdropsminer/entrypoint.sh
 

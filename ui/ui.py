@@ -9,6 +9,7 @@ Endpoints:
   GET  /                  dashboard (ui/dashboard.html)
   GET  /app.js            dashboard client logic
   GET  /api/state         {settings, active, updated, status}
+  GET  /api/version       {version, latest, update_available, release_url, github_url}
   POST /api/settings      settings fields (games, limits, toggles, webhook, alerts)
   POST /api/pause         {until: unix_ts | -1}
   POST /api/resume        clear pause
@@ -22,6 +23,7 @@ Endpoints:
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +31,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VERSION_FILE = os.path.join(os.path.dirname(BASE_DIR), "VERSION")
+GITHUB_REPO = "tazmoffatt/KickDropsMiner"
+GITHUB_URL = f"https://github.com/{GITHUB_REPO}"
+RELEASES_URL = f"{GITHUB_URL}/releases"
+RELEASE_CACHE = {"at": 0.0, "data": None}
 DATA_DIR = os.environ.get("KICK_DATA_DIR", "/config")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 CAMPAIGNS_FILE = os.path.join(DATA_DIR, "campaigns.json")
@@ -304,6 +311,79 @@ def send_test_webhook(url):
         raise RuntimeError(f"webhook failed: {type(exc).__name__}")
 
 
+def current_version():
+    """Version baked into the repo's VERSION file."""
+    try:
+        with open(VERSION_FILE, "r", encoding="utf-8") as fh:
+            value = fh.read().strip()
+    except OSError:
+        return "0.0.0"
+    return value.lstrip("vV") or "0.0.0"
+
+
+def parse_version(value):
+    match = re.match(r"^[vV]?(\d+)\.(\d+)\.(\d+)", str(value or "").strip())
+    if not match:
+        return (0, 0, 0)
+    return tuple(int(part) for part in match.groups())
+
+
+def fetch_latest_release(max_age=1800):
+    """Latest published fork release from GitHub, cached to avoid rate limits."""
+    if os.environ.get("KDM_DISABLE_UPDATE_CHECK"):
+        return None
+    now = time.time()
+    cached = RELEASE_CACHE.get("data")
+    if cached and now - float(RELEASE_CACHE.get("at") or 0) < max_age:
+        return cached
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+        headers={
+            "User-Agent": UA,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            payload = json.loads(response.read() or b"{}")
+    except Exception:  # noqa: BLE001
+        return cached
+    if not isinstance(payload, dict):
+        return cached
+    tag = str(payload.get("tag_name") or "").strip()
+    if not tag:
+        return cached
+    data = {
+        "tag": tag,
+        "version": tag.lstrip("vV"),
+        "name": str(payload.get("name") or tag),
+        "url": str(payload.get("html_url") or f"{RELEASES_URL}/tag/{tag}"),
+        "published_at": str(payload.get("published_at") or ""),
+    }
+    RELEASE_CACHE["at"] = now
+    RELEASE_CACHE["data"] = data
+    return data
+
+
+def version_info():
+    current = current_version()
+    latest = fetch_latest_release()
+    latest_version = latest["version"] if latest else ""
+    update_available = bool(
+        latest and parse_version(latest_version) > parse_version(current)
+    )
+    return {
+        "version": current,
+        "current": current,
+        "latest": latest_version,
+        "latest_tag": latest["tag"] if latest else "",
+        "latest_name": latest["name"] if latest else "",
+        "update_available": update_available,
+        "release_url": latest["url"] if latest else RELEASES_URL,
+        "github_url": GITHUB_URL,
+    }
+
+
 def write_command(action):
     if action not in ("refresh", "switch_channel"):
         raise ValueError("unsupported action")
@@ -527,6 +607,9 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 ),
             )
+            return
+        if path == "/api/version":
+            self._send(200, json.dumps(version_info()))
             return
         self._send(404, json.dumps({"error": "not found"}))
 

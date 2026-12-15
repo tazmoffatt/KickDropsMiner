@@ -112,7 +112,7 @@ In **Settings**, paste a Discord webhook URL (`https://discord.com/api/webhooks/
 | **Games** | Your priority list with enable/disable, reorder, remove, and add options for active campaign games or custom game names. |
 | **Settings** | Watcher slots, heartbeat interval, auto-claim toggles, fallback watching, Discord webhook and test button, alert triggers, linked accounts and connections, Kick session status, **Import Cookies**, re-authenticate link, and Disconnect/Logout. |
 
-The header status pill shows Kick session and account state. The **Pause** menu lets you pause for 10 minutes, 1 hour, until tomorrow, or until you resume manually. Header and banner controls follow settings from `config/settings.json`, which the runner reloads without a restart.
+The header status pill shows Kick session and account state. The **Pause** menu lets you pause for 10 minutes, 1 hour, until tomorrow, or until you resume manually. Header and banner controls follow settings from `config/settings.json`, which the runner reloads without a restart. The footer shows the running version, a link to the repo, and an **Update Available** button when a newer GitHub release exists.
 
 The **Accounts & Connections** card only marks a campaign service as **Needs connection** when Kick reports it unlinked or a drop claim fails with a `connect_url`. If Kick does not report a link state, the service stays neutral as **Link available**. The Games tab only shows active campaign counts, not link badges.
 

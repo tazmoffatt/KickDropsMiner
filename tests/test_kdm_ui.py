@@ -76,6 +76,7 @@ env = dict(
     KICK_DATA_DIR=str(cfg),
     UI_PORT="8898",
     FLARESOLVERR_URL="http://fs.test:8191/v1/",
+    KDM_DISABLE_UPDATE_CHECK="1",
 )
 proc = subprocess.Popen([sys.executable, ui], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 base = "http://127.0.0.1:8898"
@@ -117,11 +118,25 @@ try:
     check("index html", st == 200 and "text/html" in ct and "tab-progress" in raw and "/app.js" in raw and "cookieImportModal" in raw, f"{st} {ct}")
     st, ct, raw = req("/")
     check("import button in html", "importCookiesBtn" in raw)
+    check("version footer in html", "appVersion" in raw and "updateAvailable" in raw and "githubLink" in raw and "tazmoffatt/KickDropsMiner" in raw)
     st, ct, raw = req("/app.js")
     check("app.js", st == 200 and "javascript" in ct and "loadState" in raw and "/api/import-cookies" in raw, f"{st} {ct}")
     check("no misleading Not Linked badge", "Not Linked" not in raw)
     check("connection statuses", "Needs connection" in raw and "Link available" in raw)
     check("reward winner and icon rendering", "item.winner" in raw and "safeIconUrl" in raw and "item.icon" in raw)
+    check("version footer wiring", "/api/version" in raw and "renderVersion" in raw and "isSafeGithubUrl" in raw)
+    st, ct, raw = req("/api/version")
+    version_data = json.loads(raw)
+    expected_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    check(
+        "version endpoint",
+        st == 200
+        and version_data["version"] == expected_version
+        and version_data["github_url"] == "https://github.com/tazmoffatt/KickDropsMiner"
+        and version_data["update_available"] is False
+        and version_data["release_url"].startswith("https://github.com/tazmoffatt/KickDropsMiner/releases"),
+        raw[:240],
+    )
     st, ct, raw = req("/api/state")
     data = json.loads(raw)
     check("state", st == 200 and data["settings"]["games"] == settings["games"] and len(data["active"]) == 3, f"{st}")
