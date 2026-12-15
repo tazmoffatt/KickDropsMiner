@@ -120,6 +120,8 @@ runner.check_progress({"camp1": FakeWatcher()}, [], {"auto_claim": True})
 status = json.load(open(os.path.join(tmp, "status.json")))
 assert status["claims"][0]["status"] == "failed"
 assert status["claims"][0]["connect_url"] == "https://example.test/connect"
+assert status["connections"]["campaigns"][0]["required"] is True, status["connections"]
+assert status["connections"]["campaigns"][0]["connect_url"] == "https://example.test/connect", status["connections"]
 runner.check_progress({"camp1": FakeWatcher()}, [], {"auto_claim": True})
 status = json.load(open(os.path.join(tmp, "status.json")))
 assert len(status["claims"]) == 1, status["claims"]

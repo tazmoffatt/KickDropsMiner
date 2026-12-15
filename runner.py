@@ -468,22 +468,60 @@ def fetch_linked_accounts():
     return out
 
 
-def fetch_org_accounts():
-    """Drops organization connections linked to this Kick account."""
-    status, payload = kick_json("https://web.kick.com/api/v1/drops/linked-accounts")
-    if status != 200 or not isinstance(payload, dict):
+def _org_accounts_from_payload(payload):
+    """Normalize drops linked-account payload shapes into a small list."""
+    if not isinstance(payload, dict):
         return []
     data = payload.get("data")
     accounts = data if isinstance(data, list) else []
-    keep = ("organization_id", "organization_name", "name", "provider", "provider_username", "username")
+    if isinstance(data, dict):
+        for key in ("accounts", "linked_accounts", "organizations", "items", "results"):
+            if isinstance(data.get(key), list):
+                accounts = data[key]
+                break
     out = []
-    for account in accounts:
+    for account in accounts or []:
         if not isinstance(account, dict):
             continue
-        entry = {key: account.get(key) for key in keep if account.get(key) is not None}
-        if entry.get("organization_id") or entry.get("provider"):
+        org = account.get("organization")
+        if not isinstance(org, dict):
+            org = {}
+        org_id = (
+            account.get("organization_id")
+            or account.get("org_id")
+            or org.get("id")
+        )
+        org_name = (
+            account.get("organization_name")
+            or org.get("name")
+            or org.get("slug")
+            or (account.get("organization") if isinstance(account.get("organization"), str) else "")
+        )
+        provider = account.get("provider")
+        username = account.get("provider_username") or account.get("username")
+        entry = {}
+        if org_id is not None:
+            entry["organization_id"] = str(org_id)
+        if org_name:
+            entry["organization_name"] = str(org_name)
+        if provider:
+            entry["provider"] = str(provider)
+        if username:
+            entry["provider_username"] = str(username)
+        for key in ("name",):
+            if account.get(key) is not None:
+                entry[key] = account.get(key)
+        if entry.get("organization_id") or entry.get("organization_name") or entry.get("provider"):
             out.append(entry)
     return out
+
+
+def fetch_org_accounts():
+    """Drops organization connections linked to this Kick account."""
+    status, payload = kick_json("https://web.kick.com/api/v1/drops/linked-accounts")
+    if status != 200:
+        return []
+    return _org_accounts_from_payload(payload)
 
 
 def fetch_reward_challenges():
@@ -661,10 +699,24 @@ def attach_campaign_metadata(campaigns):
         campaign["url"] = source.get("url") or ""
 
 
-def compute_connections(campaigns, entries, linked_accounts, org_accounts):
-    """Group active campaigns by the external service they need connected."""
+def compute_connections(campaigns, entries, linked_accounts, org_accounts, failed_claims=None):
+    """Group active campaigns by the external service they may need connected.
+
+    Kick only reports a link state for some campaigns. Missing progress data is
+    not proof that a service is unlinked, so unknown stays unverified until Kick
+    reports it or a claim failure returns a connect_url.
+    """
     progress_by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
     linked_orgs = {str(item.get("organization_id")) for item in org_accounts if item.get("organization_id")}
+    linked_names = {
+        normalize(str(item.get(key) or ""))
+        for item in (org_accounts or [])
+        for key in ("organization_name", "provider", "provider_username")
+        if item.get(key)
+    }
+    linked_names.discard("")
+    campaigns_by_id = {str(campaign.get("id")): campaign for campaign in campaigns}
+    campaigns_by_name = {str(campaign.get("name") or ""): campaign for campaign in campaigns}
     groups = {}
     for campaign in campaigns:
         if campaign.get("status") != "active" or is_campaign_expired(campaign):
@@ -673,30 +725,41 @@ def compute_connections(campaigns, entries, linked_accounts, org_accounts):
         if not connect_url:
             continue
         org_id = str(campaign.get("organization_id") or "").strip()
+        org_name = str(campaign.get("organization") or "").strip()
         entry = progress_by_id.get(campaign.get("id")) or {}
         connected = None
-        if isinstance(entry, dict) and "user_app_connected" in entry:
+        if isinstance(entry, dict) and entry.get("user_app_connected") is not None:
             connected = bool(entry.get("user_app_connected"))
         elif org_id and org_id in linked_orgs:
+            connected = True
+        elif org_name and normalize(org_name) in linked_names:
             connected = True
         key = org_id or connect_url
         group = groups.get(key)
         if not group:
             group = {
                 "organization_id": org_id,
-                "organization": campaign.get("organization") or "",
+                "organization": org_name,
                 "connect_url": connect_url,
                 "connected": False,
                 "known": connected is not None,
+                "required": connected is False,
+                "detail": "",
                 "campaigns": [],
             }
             groups[key] = group
         if connected is True:
             group["connected"] = True
             group["known"] = True
+            group["required"] = False
         elif connected is False:
             group["connected"] = False
             group["known"] = True
+            group["required"] = True
+        if org_name and not group.get("organization"):
+            group["organization"] = org_name
+        if connect_url and not group.get("connect_url"):
+            group["connect_url"] = connect_url
         entry_ref = {
             "id": campaign.get("id"),
             "name": campaign.get("name"),
@@ -704,11 +767,69 @@ def compute_connections(campaigns, entries, linked_accounts, org_accounts):
         }
         if entry_ref not in group["campaigns"]:
             group["campaigns"].append(entry_ref)
+
+    # A failed claim is definitive: Kick returned a connect_url for this drop.
+    for claim in failed_claims or []:
+        if not isinstance(claim, dict) or claim.get("status") != "failed":
+            continue
+        detail = str(claim.get("detail") or "")
+        connect_url = str(claim.get("connect_url") or "").strip()
+        if not connect_url and "NOT_CONNECTED" not in detail.upper():
+            continue
+        source = None
+        if claim.get("campaign_id") is not None:
+            source = campaigns_by_id.get(str(claim.get("campaign_id")))
+        if not source and claim.get("campaign"):
+            source = campaigns_by_name.get(str(claim.get("campaign")))
+        source = source or {}
+        org_id = str(claim.get("organization_id") or source.get("organization_id") or "").strip()
+        org_name = str(
+            claim.get("organization") or source.get("organization") or claim.get("campaign") or ""
+        ).strip()
+        connect_url = connect_url or str(source.get("connect_url") or "").strip()
+        key = org_id or connect_url or org_name or str(claim.get("campaign") or "")
+        if not key:
+            continue
+        group = groups.get(key)
+        if not group:
+            group = {
+                "organization_id": org_id,
+                "organization": org_name,
+                "connect_url": connect_url,
+                "connected": False,
+                "known": True,
+                "required": True,
+                "detail": detail or "Connection required",
+                "campaigns": [],
+            }
+            groups[key] = group
+        group["connected"] = False
+        group["known"] = True
+        group["required"] = True
+        if detail:
+            group["detail"] = detail
+        if connect_url and not group.get("connect_url"):
+            group["connect_url"] = connect_url
+        if org_name and not group.get("organization"):
+            group["organization"] = org_name
+        if source.get("id") is not None or claim.get("campaign"):
+            entry_ref = {
+                "id": source.get("id"),
+                "name": source.get("name") or claim.get("campaign") or "",
+                "game": source.get("game") or claim.get("game") or "",
+            }
+            if entry_ref not in group["campaigns"]:
+                group["campaigns"].append(entry_ref)
+
     return {
         "linked_accounts": linked_accounts,
         "org_accounts": org_accounts,
         "campaigns": sorted(
-            groups.values(), key=lambda g: (bool(g["connected"]), (g["organization"] or "").lower())
+            groups.values(),
+            key=lambda g: (
+                0 if g.get("required") else 2 if g.get("connected") else 1,
+                (g.get("organization") or "").lower(),
+            ),
         ),
     }
 
@@ -804,7 +925,7 @@ def check_progress(records, campaigns, settings):
         RUNTIME["session_ok"] = False
         RUNTIME["account"] = {}
         RUNTIME["entries"] = []
-        connections = compute_connections(campaigns, [], [], fetch_org_accounts())
+        connections = compute_connections(campaigns, [], [], fetch_org_accounts(), RUNTIME.get("claims"))
         RUNTIME["connections"] = connections
         write_status(records, [], connections, settings, error=message)
         return
@@ -871,6 +992,9 @@ def check_progress(records, campaigns, settings):
                             {
                                 "time": int(now),
                                 "kind": "drop",
+                                "campaign_id": campaign_id,
+                                "organization_id": watcher.campaign.get("organization_id") or "",
+                                "organization": watcher.campaign.get("organization") or "",
                                 "game": watcher.campaign.get("game") or "",
                                 "campaign": name,
                                 "reward": reward_name,
@@ -897,7 +1021,7 @@ def check_progress(records, campaigns, settings):
         log("progress:", name, "|", "; ".join(parts) or "(no rewards)")
     linked = fetch_linked_accounts()
     orgs = fetch_org_accounts()
-    connections = compute_connections(campaigns, entries, linked, orgs)
+    connections = compute_connections(campaigns, entries, linked, orgs, RUNTIME.get("claims"))
     RUNTIME["connections"] = connections
 
     reward_cases = fetch_reward_challenges()

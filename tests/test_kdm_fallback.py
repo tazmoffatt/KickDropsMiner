@@ -59,6 +59,47 @@ assert pick["id"] == "b", pick
 assert runner.pick_fallback_campaign(campaigns, {"b": now + 120}, now)["id"] == "a"
 assert runner.pick_fallback_campaign(campaigns, {"a": now + 120, "b": now + 120}, now) is None
 
+# Connections: unknown link state is not shown as missing; failures confirm it.
+rotk = {
+    "id": "rotk",
+    "name": "ROTK X KICK",
+    "game": "Return Of The King",
+    "status": "active",
+    "organization_id": "org1",
+    "organization": "Return Of The King",
+    "connect_url": "https://rotk.app/connections/kick",
+}
+conns = runner.compute_connections([rotk], [], [], [], [])
+group = conns["campaigns"][0]
+assert group["connected"] is False and group["known"] is False and group["required"] is False, group
+conns = runner.compute_connections([rotk], [{"id": "rotk", "user_app_connected": True}], [], [], [])
+group = conns["campaigns"][0]
+assert group["connected"] is True and group["known"] is True and group["required"] is False, group
+failed = [
+    {
+        "status": "failed",
+        "campaign_id": "rotk",
+        "campaign": "ROTK X KICK",
+        "game": "Return Of The King",
+        "organization_id": "org1",
+        "organization": "Return Of The King",
+        "detail": "APP_NOT_CONNECTED",
+        "connect_url": "https://rotk.app/connections/kick",
+    }
+]
+conns = runner.compute_connections([rotk], [], [], [], failed)
+group = conns["campaigns"][0]
+assert group["connected"] is False and group["known"] is True and group["required"] is True, group
+assert group["detail"] == "APP_NOT_CONNECTED", group
+# A failed claim for an inactive campaign still creates a needed connection.
+conns = runner.compute_connections([], [], [], [], failed)
+group = conns["campaigns"][0]
+assert group["required"] is True and group["organization"] == "Return Of The King", group
+parsed = runner._org_accounts_from_payload(
+    {"data": {"accounts": [{"organization": {"id": "org-x", "name": "Facepunch"}, "provider": "facepunch"}]}}
+)
+assert parsed == [{"organization_id": "org-x", "organization_name": "Facepunch", "provider": "facepunch"}], parsed
+
 # Cookie signature changes when login cookies change, not for clearance cookies.
 assert runner.auth_cookie_signature() == ""
 cookie_dir = pathlib.Path(tmp) / "cookies"

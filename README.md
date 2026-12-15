@@ -104,6 +104,8 @@ In **Settings**, paste a Discord webhook URL (`https://discord.com/api/webhooks/
 
 The header status pill reports Kick session + account state. The **Pause** menu offers 10 minutes, 1 hour, until tomorrow, or until manual resume. Header and banner controls reflect settings hot-reloaded from `config/settings.json`.
 
+The **Accounts & Connections** card only marks a campaign service as **Needs connection** when Kick reports it unlinked or a drop claim fails with a `connect_url`. Services whose link state is not reported stay neutral as **Link available**; the Games tab shows active campaign counts only.
+
 ## How it works
 
 ```text

@@ -172,7 +172,7 @@ def is_campaign_expired(campaign):
         else:
             # Assume it's a numeric timestamp
             try:
-                end_date = datetime.fromtimestamp(float(ends_at))
+                end_date = datetime.fromtimestamp(float(ends_at), tz=timezone.utc)
                 return now >= end_date
             except:
                 return False

@@ -612,7 +612,6 @@
       activeContainer.innerHTML = games.map((name, idx) => {
         const campaigns = activeMap[String(name).toLowerCase()] || 0;
         const enabled = !disabled.has(name);
-        const linked = campaigns > 0;
         return `
           <div class="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-kick-hover transition-colors">
             <div class="flex items-center gap-3.5 min-w-0">
@@ -621,7 +620,6 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-sm font-medium ${enabled ? 'text-kick-text' : 'text-kick-dim line-through'}">${esc(name)}</span>
                   <span class="font-mono text-[11px] text-kick-dim">${esc(slugify(name))}</span>
-                  <span class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${linked ? 'bg-[#132610] text-kick-green border-[#244D1B]' : 'bg-[#291E0B] text-kick-amber border-[#593F12]'}">${linked ? 'Linked' : 'Not Linked'}</span>
                 </div>
                 <div class="text-xs text-kick-muted mt-0.5 font-mono">${campaigns} active campaign${campaigns === 1 ? '' : 's'}</div>
               </div>
@@ -738,17 +736,31 @@
         const title = group.organization || (group.connect_url || '').replace(/^https?:\/\//, '') || 'Campaign service';
         const names = (group.campaigns || []).map((c) => c.name + (c.game ? ' (' + c.game + ')' : '')).join(', ');
         const connected = !!group.connected;
+        const required = !!group.required || (!!group.known && !connected);
         const action = group.organization_id
           ? `data-connect-org="${esc(group.organization_id)}" data-connect-label="${esc(title)}"`
           : `data-connect-url="${esc(group.connect_url || '')}"`;
+        const statusBadge = connected
+          ? '<span class="px-2 py-0.5 rounded bg-[#132610] border border-[#244D1B] text-[11px] font-mono text-kick-green">Connected</span>'
+          : required
+            ? '<span class="px-2 py-0.5 rounded bg-[#291E0B] border border-[#593F12] text-[11px] font-mono text-kick-amber">Needs connection</span>'
+            : '<span class="px-2 py-0.5 rounded bg-kick-bg border border-kick-border text-[11px] font-mono text-kick-dim">Link available</span>';
+        const connectBtn = connected
+          ? ''
+          : `<button ${action} class="connect-action px-2.5 py-1 rounded bg-kick-card border border-kick-border hover:border-kick-green hover:text-kick-green text-xs font-medium text-kick-text transition-colors">Connect</button>`;
+        const detail = group.detail && required
+          ? `<div class="text-[11px] font-mono text-kick-amber mt-1 break-words">${esc(group.detail)}</div>`
+          : '';
         return `
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-md bg-kick-bg border border-kick-border">
             <div class="min-w-0">
               <div class="text-sm font-medium text-kick-text">${esc(title)}</div>
               <div class="text-xs text-kick-dim mt-0.5 break-words">Active drops: ${esc(names)}</div>
+              ${detail}
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              ${connected ? '<span class="px-2 py-0.5 rounded bg-[#132610] border border-[#244D1B] text-[11px] font-mono text-kick-green">Connected</span>' : '<span class="px-2 py-0.5 rounded bg-[#291E0B] border border-[#593F12] text-[11px] font-mono text-kick-amber">Not connected</span><button ' + action + ' class="connect-action px-2.5 py-1 rounded bg-kick-card border border-kick-border hover:border-kick-green hover:text-kick-green text-xs font-medium text-kick-text transition-colors">Connect</button>'}
+              ${statusBadge}
+              ${connectBtn}
             </div>
           </div>`;
       }).join('');
