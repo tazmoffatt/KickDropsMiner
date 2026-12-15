@@ -4,6 +4,8 @@ An unofficial, headless Docker fork of [HyperBeats/KickDropsMiner](https://githu
 
 It watches live Kick streams for the games you pick, rotates channels when a stream goes offline, claims finished drops and Daily/Weekly/seasonal reward cases, and gives you a dashboard to manage everything.
 
+Images are published to [Docker Hub](https://hub.docker.com/r/tylermoffatt/kickdropsminer) and [GitHub Container Registry](https://github.com/tazmoffatt/KickDropsMiner/pkgs/container/kickdropsminer). Each release builds both `linux/amd64` and `linux/arm64`.
+
 > **Not affiliated with Kick.com or HyperBeats.** Use it at your own risk and follow Kick's terms plus the rules of any campaign you join. Only use accounts and cookies you own.
 
 ## Screenshots
@@ -31,7 +33,7 @@ Settings tab:
 
 - Docker Engine with Compose v2 (`docker compose version`)
 - About 1.5 to 2 GB of free RAM. FlareSolverr uses some, and each active Chrome watcher uses roughly 300 to 500 MB depending on `max_campaigns`.
-- Outbound HTTPS access to `kick.com`, `web.kick.com`, `ghcr.io`, `pypi.org`, `deb.debian.org`, and optionally `discord.com`
+- Outbound HTTPS access to Docker Hub or `ghcr.io`, `kick.com`, `web.kick.com`, optionally `api.github.com` for the dashboard update check, and optionally `discord.com`
 - A Kick account and a browser with the [Cookie-Editor](https://cookie-editor.com/) extension so you can export your session cookies
 - No Python or Chrome install needed on the host. Everything runs in the container.
 
@@ -48,10 +50,11 @@ cp settings.example.json config/settings.json
 # Optional: set your timezone for logs and pause presets.
 cp .env.example .env
 
-docker compose up -d --build
+# Optional: pin a release tag in .env instead of latest (KDM_TAG=2.0.3).
+docker compose up -d
 ```
 
-The first build takes a few minutes. Once it finishes, open:
+The first start pulls the published image and starts both services. Once it finishes, open:
 
 ```text
 http://localhost:8899
@@ -173,6 +176,8 @@ Environment variables:
 | `CHROME_BIN` | `/opt/chrome152/chromium` | Watch browser binary. |
 | `CHROMEDRIVER_PATH` | `/opt/chromedriver152` | Matching chromedriver binary. |
 
+Compose also reads `KDM_TAG` from `.env` to choose the miner image tag. It defaults to `latest`. Set it to `2.0` for minor updates or a full version like `2.0.3` to pin a release.
+
 ## Data and backups
 
 The Compose file bind-mounts `./config` to `/config`:
@@ -196,19 +201,23 @@ config/
 
 ## Updating
 
+Pull the latest published image and recreate the container:
+
 ```bash
-git pull
-docker compose up -d --build --force-recreate
+docker compose pull
+docker compose up -d --force-recreate
 ```
 
-The browser copy from FlareSolverr updates automatically when you rebuild. If you change the FlareSolverr image tag or pin it to an older version, rebuild the miner image too so Chromium and chromedriver stay matched.
+`compose.yaml` defaults to the `latest` tag, so updates do not need a rebuild. Set `KDM_TAG` in `.env` to pin a release tag such as `2.0.3` or a minor tag such as `2.0`. If you changed `compose.yaml` or other repo files, run `git pull` first.
+
+The published image copies Chromium and chromedriver from FlareSolverr when it is built. If FlareSolverr updates and Kick starts showing challenges, pull a newer miner image or rebuild locally with `compose.build.yaml` so the browser and clearance cookie stay matched.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | Dashboard shows **Disconnected** or `session rejected` | Import fresh Kick cookies from **Settings > Account & Session**. Export them from a logged-in `kick.com` tab with Cookie-Editor, then wait one loop tick (about 15 seconds). |
-| Logs show `"Just a moment..."` or a challenge | Check the bundled `flaresolverr` service with `docker compose ps` and `docker compose logs flaresolverr`. Rebuild the miner so it uses the same Chrome as FlareSolverr: `docker compose up -d --build --force-recreate`. |
+| Logs show `"Just a moment..."` or a challenge | Check the bundled `flaresolverr` service with `docker compose ps` and `docker compose logs flaresolverr`. Pull the latest miner image and recreate the stack: `docker compose pull && docker compose up -d --force-recreate`. If you build from source, use `docker compose -f compose.yaml -f compose.build.yaml up -d --build --force-recreate`. |
 | `clearance refreshed via flaresolverr` repeats or fails | FlareSolverr may still be starting or timed out. Check `docker compose logs flaresolverr`. The first solve can take 10 to 30 seconds. |
 | Playback runs but reward progress stays at `0` or `6` | Check the **Connected** pill and account name. If you are logged out, import cookies. If you are connected, check the Progress tab and make sure the watcher is not on a challenge page. Also check `docker compose logs --tail=50 kickdropsminer`. |
 | `No active campaign matches selected games` | Add or enable games in **Games**, or turn on fallback watching so any active campaign can earn reward-case watch time while cases remain. Idling is expected when reward cases are complete. |
@@ -252,22 +261,29 @@ python tests/test_kdm_claim.py
 - `tests/test_kdm_fallback.py` covers fallback selection, reward idle helpers, FlareSolverr env handling, cookie change signatures, and connection status handling.
 - `tests/test_kdm_claim.py` stubs Kick progress and challenge APIs and checks drop/reward auto-claim, cooldown, and off switches.
 
-Build the image directly:
+Build from source with the local override file:
 
 ```bash
-docker compose build kickdropsminer
+docker compose -f compose.yaml -f compose.build.yaml build kickdropsminer
+docker compose -f compose.yaml -f compose.build.yaml up -d
 ```
+
+The local build tags the image `kickdropsminer:local` so it does not replace the published image tag. `compose.yaml` is all you need for the prebuilt image.
+
+Release tags `v*` run `.github/workflows/publish.yml`, which builds `linux/amd64` and `linux/arm64` images and pushes full version, minor, and `latest` tags to Docker Hub and GHCR. The tag must match `VERSION`.
 
 Repository layout:
 
 ```text
-.
+.github/workflows/   GitHub Actions image publish workflow
 app/                 vendored upstream core (Selenium worker, API, helpers), patched for headless use
 ui/                  dashboard.html, app.js, ui.py (dashboard and HTTP API)
 runner.py            campaign loop, watchers, claims, Discord webhook, status snapshots
 entrypoint.sh        starts the dashboard and runner
 Dockerfile           Chromium 152 from FlareSolverr plus Python 3.12
-compose.yaml         miner and bundled FlareSolverr
+compose.yaml         published miner image and bundled FlareSolverr
+compose.build.yaml   local source build override
+VERSION              release version checked by the dashboard footer
 settings.example.json
 tests/
 ```
@@ -278,7 +294,7 @@ tests/
 
 **What this fork adds or changes:**
 
-- Headless Docker image and single-container entrypoint (`Dockerfile`, `entrypoint.sh`, `compose.yaml`)
+- Headless Docker image, single-container entrypoint, and published multi-arch images (`Dockerfile`, `entrypoint.sh`, `compose.yaml`, `.github/workflows/publish.yml`)
 - Bundled FlareSolverr service and Chromium/chromedriver version matching
 - Cloudflare challenge detection and playback/elapsed-time guards in the watch worker
 - Headless Linux browser driver, UTC-safe campaign expiry, campaign `category_id`, and configurable data directory patches under `app/`

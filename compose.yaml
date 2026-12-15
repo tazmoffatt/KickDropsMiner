@@ -1,15 +1,11 @@
 services:
   kickdropsminer:
-    build: .
-    image: kickdropsminer:local
+    image: tylermoffatt/kickdropsminer:${KDM_TAG:-latest}
     container_name: kickdropsminer
     restart: unless-stopped
     shm_size: "1gb"
     depends_on:
       - flaresolverr
-    labels:
-      # Built locally from source; nothing to check on a registry.
-      - wud.watch=false
     environment:
       TZ: ${TZ:-America/Toronto}
       KICK_DATA_DIR: /config

@@ -1,0 +1,4 @@
+services:
+  kickdropsminer:
+    build: .
+    image: kickdropsminer:local
