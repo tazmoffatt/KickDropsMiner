@@ -4,7 +4,7 @@ import os
 import time
 from urllib.parse import urlparse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 
 from utils.helpers import cookie_file_for_domain, debug_print, _kick_username_from_url
 from .browser import make_chrome_driver, CookieManager
@@ -81,6 +81,7 @@ def _campaigns_from_response(response):
                 "starts_at": campaign.get("starts_at"),
                 "ends_at": campaign.get("ends_at"),
                 "rewards": campaign.get("rewards", []),
+                "category_id": category.get("id"),
                 "channels": [],
             }
 
@@ -143,7 +144,7 @@ def is_campaign_expired(campaign):
         if not ends_at:
             return False  # No end date means not expired
         
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         
         if isinstance(ends_at, str):
             # Try ISO format first
@@ -152,7 +153,7 @@ def is_campaign_expired(campaign):
                 ends_at_clean = ends_at.replace("Z", "").replace("+00:00", "")
                 # Try with microseconds
                 try:
-                    end_date = datetime.fromisoformat(ends_at_clean)
+                    end_date = datetime.fromisoformat(ends_at_clean).replace(tzinfo=timezone.utc)
                 except:
                     # Try without microseconds
                     if "." in ends_at_clean:
@@ -164,7 +165,7 @@ def is_campaign_expired(campaign):
             except:
                 # Try parsing as Unix timestamp (string)
                 try:
-                    end_date = datetime.fromtimestamp(float(ends_at))
+                    end_date = datetime.fromtimestamp(float(ends_at), tz=timezone.utc)
                     return now >= end_date
                 except:
                     return False

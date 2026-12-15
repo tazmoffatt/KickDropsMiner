@@ -1,0 +1,17 @@
+{
+  "games": [
+    "Fortnite",
+    "Counter-Strike 2"
+  ],
+  "max_campaigns": 3,
+  "refresh_minutes": 30,
+  "heartbeat_seconds": 60,
+  "auto_claim": true,
+  "auto_claim_rewards": true,
+  "fallback_games": true,
+  "discord_webhook": "",
+  "notify_on_drop_claim": true,
+  "notify_on_reward_claim": true,
+  "notify_on_disconnect": true,
+  "notify_on_new_campaign": false
+}

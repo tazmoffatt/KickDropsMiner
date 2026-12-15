@@ -1,15 +1,18 @@
-# Ignore lo*cal app data
-cookies/*
-chrome_data/*
-utils/chrome_data/
-utils/cookies/
-config.json*
-config.json
+# Runtime secrets and generated data
+config/
+backups/
+logs/
+chrome-profile/
+.env
+*.bak.*
+
+# Python
 __pycache__/
-dist/
-build/
-*.spec
-example_response.json
-/useful data
-progressapi_exampleresult.json
-streamerinfo_example.json
+*.py[cod]
+.pytest_cache/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

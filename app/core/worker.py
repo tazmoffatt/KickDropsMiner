@@ -59,6 +59,11 @@ class StreamWorker(threading.Thread):
         # Category check interval (check every 30 seconds)
         self._last_category_check = 0.0
         self._category_check_interval = 30  # seconds
+        # Cloudflare challenge detection
+        self._last_title_check = time.time()
+        self._challenge_hits = 0
+        self._challenge_page = False
+        self.ended_because_challenge = False
 
     def run(self):
         """Main worker loop"""
@@ -147,7 +152,25 @@ class StreamWorker(threading.Thread):
                             self.ended_because_wrong_category = True
                             break
                 
-                if live:
+                # Detect a Cloudflare challenge page (clearance expired/mismatched).
+                if time.time() - self._last_title_check >= 15:
+                    self._last_title_check = time.time()
+                    try:
+                        title = (self.driver.title or "").lower()
+                    except Exception:
+                        title = ""
+                    if "just a moment" in title or "attention required" in title or "checking your browser" in title:
+                        self._challenge_hits += 1
+                        self._challenge_page = True
+                        if self._challenge_hits >= 2:
+                            print("Cloudflare challenge detected, restarting worker")
+                            self.ended_because_challenge = True
+                            break
+                    else:
+                        self._challenge_hits = 0
+                        self._challenge_page = False
+
+                if live and not self._challenge_page:
                     self.elapsed_seconds += 1
                 if time.time() - last_report >= 1:
                     last_report = time.time()
@@ -320,6 +343,12 @@ class StreamWorker(threading.Thread):
               var v = document.querySelector('video');
               if (v) {{
                 try {{ v.muted = {muted}; v.volume = {volume}; }} catch(e) {{}}
+                try {{
+                  if (v.paused) {{
+                    var p = v.play();
+                    if (p && p.catch) p.catch(function(){{}});
+                  }}
+                }} catch(e) {{}}
                 if ({hide}) {{
                   v.style.opacity='0';
                   v.style.width='1px';

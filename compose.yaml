@@ -1,0 +1,30 @@
+services:
+  kickdropsminer:
+    build: .
+    image: kickdropsminer:local
+    container_name: kickdropsminer
+    restart: unless-stopped
+    shm_size: "1gb"
+    depends_on:
+      - flaresolverr
+    labels:
+      # Built locally from source; nothing to check on a registry.
+      - wud.watch=false
+    environment:
+      TZ: ${TZ:-America/Toronto}
+      KICK_DATA_DIR: /config
+      FLARESOLVERR_URL: http://flaresolverr:8191/v1
+    volumes:
+      # settings.json, cookies/, chrome_data/, status.json live here.
+      - ./config:/config
+    ports:
+      # Dashboard UI. Do not expose this port directly to the public internet.
+      - "8899:8899"
+
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
+    container_name: kickdropsminer-flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+      TZ: ${TZ:-America/Toronto}

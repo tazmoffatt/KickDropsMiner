@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KICK MINER - Automated Drops Dashboard</title>
+
+  <!-- Fonts: Inter for UI, JetBrains Mono for telemetry and timers -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            kick: {
+              bg: '#0B0D0C',
+              card: '#121513',
+              hover: '#191E1B',
+              border: '#232A26',
+              green: '#53FC18',
+              greenText: '#071403',
+              text: '#F3F6F4',
+              muted: '#8E9B93',
+              dim: '#5B6760',
+              sky: '#38BDF8',
+              amber: '#F59E0B',
+              red: '#EF4444',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Base flat matte styling, zero blur, zero glow, zero gradients */
+    html, body {
+      background-color: #0B0D0C;
+      color: #F3F6F4;
+      font-family: 'Inter', system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0B0D0C;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #232A26;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #333E38;
+    }
+
+    /* Custom flat range slider */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #232A26;
+      height: 6px;
+      border-radius: 3px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: #53FC18;
+      cursor: pointer;
+      border: 1px solid #071403;
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: #53FC18;
+      cursor: pointer;
+      border: 1px solid #071403;
+    }
+
+    /* Custom checkbox */
+    input[type="checkbox"].kick-check {
+      accent-color: #53FC18;
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-kick-bg text-kick-text flex flex-col">
+
+  <!-- ==================== FIXED TOP HEADER (60px) ==================== -->
+  <header class="fixed top-0 left-0 right-0 h-[60px] bg-kick-card border-b border-kick-border z-40">
+    <div class="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
+
+      <!-- Left: Minimal Logo Mark + Title -->
+      <div class="flex items-center gap-2.5 shrink-0">
+        <div class="w-7 h-7 rounded bg-kick-green flex items-center justify-center">
+          <svg class="w-4 h-4 text-kick-greenText" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M4 3h5v7.5L15.5 3H21l-7.2 8.2L21.5 21h-5.6L10 13.4V21H4V3z"/>
+          </svg>
+        </div>
+        <span class="font-bold tracking-tight text-sm sm:text-base text-kick-text">KICK MINER</span>
+      </div>
+
+      <!-- Center: Desktop 4 Tabs -->
+      <nav class="hidden md:flex items-center h-full gap-1" aria-label="Main Navigation">
+        <button data-tab="progress" class="nav-tab h-full px-4 text-sm font-medium border-b-2 border-kick-green text-kick-text transition-colors">
+          Progress
+        </button>
+        <button data-tab="inventory" class="nav-tab h-full px-4 text-sm font-medium border-b-2 border-transparent text-kick-muted hover:text-kick-text transition-colors">
+          Inventory
+        </button>
+        <button data-tab="games" class="nav-tab h-full px-4 text-sm font-medium border-b-2 border-transparent text-kick-muted hover:text-kick-text transition-colors">
+          Games
+        </button>
+        <button data-tab="settings" class="nav-tab h-full px-4 text-sm font-medium border-b-2 border-transparent text-kick-muted hover:text-kick-text transition-colors">
+          Settings
+        </button>
+      </nav>
+
+      <!-- Right: Status Pill & Pause Controls -->
+      <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+
+        <!-- Status Pill (Click to toggle simulated disconnect) -->
+        <button
+          id="statusPillBtn"
+          type="button"
+          title="Kick session status"
+          class="flex items-center gap-2 px-3 py-1.5 rounded-md bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium transition-colors"
+        >
+          <span id="statusDot" class="w-2 h-2 rounded-full bg-kick-green shrink-0"></span>
+          <span id="statusUser" class="hidden sm:inline text-kick-text font-mono">Kick account</span>
+          <span class="hidden sm:inline text-kick-dim">/</span>
+          <span id="statusLabel" class="text-kick-amber font-medium">Checking...</span>
+        </button>
+
+        <!-- Pause Dropdown / Resume Button -->
+        <div class="relative" id="pauseControlWrapper">
+          <button
+            id="pauseMainBtn"
+            type="button"
+            class="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text transition-colors"
+          >
+            <svg id="pauseIcon" class="w-3.5 h-3.5 text-kick-muted" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/>
+            </svg>
+            <span id="pauseBtnText">Pause</span>
+            <svg id="pauseChevron" class="w-3.5 h-3.5 text-kick-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M6 9l6 6 6-6"/>
+            </svg>
+          </button>
+
+          <!-- Pause Presets Menu -->
+          <div
+            id="pauseMenu"
+            class="hidden absolute right-0 mt-1.5 w-48 rounded-md bg-kick-card border border-kick-border py-1 z-50"
+          >
+            <div class="px-3 py-1.5 text-[11px] font-mono uppercase tracking-wider text-kick-dim border-b border-kick-border">
+              Pause Watcher
+            </div>
+            <button data-pause="10m" class="pause-preset-btn w-full text-left px-3 py-2 text-xs text-kick-text hover:bg-kick-hover flex items-center justify-between">
+              <span>10 Minutes</span>
+              <span class="font-mono text-kick-dim">10:00</span>
+            </button>
+            <button data-pause="1h" class="pause-preset-btn w-full text-left px-3 py-2 text-xs text-kick-text hover:bg-kick-hover flex items-center justify-between">
+              <span>1 Hour</span>
+              <span class="font-mono text-kick-dim">60:00</span>
+            </button>
+            <button data-pause="tomorrow" class="pause-preset-btn w-full text-left px-3 py-2 text-xs text-kick-text hover:bg-kick-hover flex items-center justify-between">
+              <span>Until Tomorrow</span>
+              <span class="font-mono text-kick-dim">00:00</span>
+            </button>
+            <button data-pause="indefinite" class="pause-preset-btn w-full text-left px-3 py-2 text-xs text-kick-text hover:bg-kick-hover flex items-center justify-between">
+              <span>Until I Resume</span>
+              <span class="font-mono text-kick-dim">Manual</span>
+            </button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Secondary Tab Bar (visible below md) -->
+  <div class="md:hidden fixed top-[60px] left-0 right-0 bg-kick-card border-b border-kick-border z-30">
+    <nav class="grid grid-cols-4 text-center" aria-label="Mobile Navigation">
+      <button data-tab="progress" class="nav-tab-mobile py-2.5 text-xs font-medium border-b-2 border-kick-green text-kick-text">Progress</button>
+      <button data-tab="inventory" class="nav-tab-mobile py-2.5 text-xs font-medium border-b-2 border-transparent text-kick-muted">Inventory</button>
+      <button data-tab="games" class="nav-tab-mobile py-2.5 text-xs font-medium border-b-2 border-transparent text-kick-muted">Games</button>
+      <button data-tab="settings" class="nav-tab-mobile py-2.5 text-xs font-medium border-b-2 border-transparent text-kick-muted">Settings</button>
+    </nav>
+  </div>
+
+  <!-- Spacer for fixed header (+ mobile nav) -->
+  <div class="h-[100px] md:h-[60px] shrink-0"></div>
+
+  <!-- ==================== ALERT & STATUS BANNERS ==================== -->
+  <div id="bannerContainer" class="w-full">
+    <!-- Disconnected Alert Banner -->
+    <div id="disconnectBanner" class="hidden bg-[#2A1215] border-b border-[#7F1D1D]">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm text-[#FCA5A5]">
+          <svg class="w-4 h-4 text-kick-red shrink-0 mt-0.5 sm:mt-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span id="disconnectBannerText"><strong class="font-semibold text-white">Connection lost:</strong> Kick session rejected or unavailable. Watching is halted.</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="bannerReconnectBtn" class="px-3 py-1.5 rounded bg-kick-red text-white text-xs font-semibold hover:bg-red-600 transition-colors">
+            Retry Check
+          </button>
+          <button id="bannerReloginBtn" class="px-3 py-1.5 rounded bg-kick-card border border-[#7F1D1D] text-xs font-medium text-white hover:bg-kick-hover transition-colors">
+            Open Kick Login
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Paused Banner -->
+    <div id="pausedBanner" class="hidden bg-[#261D0D] border-b border-[#78350F]">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 text-xs sm:text-sm text-[#FCD34D]">
+          <svg class="w-4 h-4 text-kick-amber shrink-0" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/>
+          </svg>
+          <span id="pausedBannerText" class="font-mono tabular-nums">Miner paused</span>
+        </div>
+        <button id="bannerResumeBtn" class="px-3 py-1.5 rounded bg-kick-amber text-[#1A1202] text-xs font-semibold hover:bg-amber-400 transition-colors self-start sm:self-auto">
+          Resume Now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MAIN CONTENT AREA ==================== -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+
+    <!-- ============================================================ -->
+    <!-- TAB 1: PROGRESS                                              -->
+    <!-- ============================================================ -->
+    <section id="tab-progress" class="tab-panel space-y-6">
+
+      <!-- Top 2-Column Grid (60% / 40% on desktop) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+        <!-- Left Card: Now Watching (7 of 12 cols ~ 58.3%) -->
+        <div class="lg:col-span-7 bg-kick-card border border-kick-border rounded-lg p-5 flex flex-col justify-between gap-5">
+          <div>
+            <!-- Card Header -->
+            <div class="flex items-center justify-between mb-4">
+              <div class="flex items-center gap-2">
+                <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Now Watching</h2>
+                <span id="watchingStateBadge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-kick-bg border border-kick-border text-[11px] font-mono text-kick-green">
+                  <span class="w-1.5 h-1.5 rounded-full bg-kick-green"></span>
+                  LIVE
+                </span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="switchChannelBtn" class="px-2.5 py-1 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text transition-colors">
+                  Switch Channel
+                </button>
+                <button id="forceRefreshBtn" class="px-2.5 py-1 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-muted hover:text-kick-text transition-colors">
+                  Force Refresh
+                </button>
+              </div>
+            </div>
+
+            <!-- Streamer Header -->
+            <div class="flex items-start sm:items-center justify-between gap-4 pb-4 border-b border-kick-border">
+              <div class="flex items-center gap-3.5 min-w-0">
+                <div id="channelAvatar" class="w-11 h-11 rounded-md bg-kick-bg border border-kick-border flex items-center justify-center font-mono font-bold text-sm text-kick-green shrink-0">
+                  --
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <h3 id="channelName" class="text-base font-semibold text-kick-text truncate">-</h3>
+                    <span id="channelGame" class="px-2 py-0.5 rounded bg-kick-bg border border-kick-border text-xs text-kick-muted">-</span>
+                  </div>
+                  <p id="channelTitle" class="text-xs text-kick-muted mt-1 truncate">Waiting for campaign data...</p>
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <div id="channelViewers" class="font-mono text-sm font-semibold text-kick-text tabular-nums">-</div>
+                <div class="text-[11px] text-kick-dim">source</div>
+              </div>
+            </div>
+
+            <!-- Low-Bandwidth Metadata Strip -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 py-3 border-b border-kick-border text-xs font-mono tabular-nums">
+              <div class="flex items-center justify-between sm:justify-start sm:gap-2">
+                <span class="text-kick-dim">Mode:</span>
+                <span class="text-kick-text">Headless Heartbeat</span>
+              </div>
+              <div class="flex items-center justify-between sm:justify-start sm:gap-2">
+                <span class="text-kick-dim">Last Ping:</span>
+                <span id="lastPingText" class="text-kick-green">8s ago (200 OK)</span>
+              </div>
+              <div class="flex items-center justify-between sm:justify-end sm:gap-2">
+                <span class="text-kick-dim">Active Slots:</span>
+                <span id="activeSlotsText" class="text-kick-text">1/1</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Drop Progress Block -->
+          <div class="bg-kick-bg border border-kick-border rounded-md p-4">
+            <div class="flex items-center justify-between gap-3 mb-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-10 h-10 rounded bg-kick-card border border-kick-border flex items-center justify-center shrink-0 text-kick-green">
+                  <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                    <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                    <line x1="12" y1="22.08" x2="12" y2="12"/>
+                  </svg>
+                </div>
+                <div class="min-w-0">
+                  <div id="activeDropTitle" class="text-sm font-semibold text-kick-text truncate">No active drop</div>
+                  <div id="activeDropCampaign" class="text-xs text-kick-muted truncate">Waiting for watcher</div>
+                </div>
+              </div>
+              <div class="text-right shrink-0">
+                <div id="activeDropEta" class="font-mono text-xs font-semibold text-kick-green tabular-nums">18m left</div>
+                <div class="text-[11px] text-kick-dim">ETA</div>
+              </div>
+            </div>
+
+            <!-- Crisp Progress Bar -->
+            <div class="w-full h-2.5 bg-kick-card border border-kick-border rounded-sm overflow-hidden mb-2">
+              <div id="activeDropBar" class="h-full bg-kick-green transition-all duration-300" style="width: 0%;"></div>
+            </div>
+
+            <div class="flex items-center justify-between text-xs font-mono tabular-nums">
+              <span id="activeDropMinutes" class="text-kick-text">42 / 60 min</span>
+              <span id="activeDropPercent" class="text-kick-green font-semibold">70%</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Card: Rewards Progress (5 of 12 cols ~ 41.7%) -->
+        <div class="lg:col-span-5 bg-kick-card border border-kick-border rounded-lg p-5 flex flex-col justify-between">
+          <div>
+            <div class="flex items-center justify-between mb-4">
+              <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Rewards Progress</h2>
+              <span class="text-[11px] font-mono text-kick-dim">Platform Milestones</span>
+            </div>
+
+            <div id="rewardsProgressList" class="space-y-4">
+              <div class="text-xs text-kick-dim">Loading rewards...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Full-Width Card: Drops Queue -->
+      <div class="bg-kick-card border border-kick-border rounded-lg overflow-hidden">
+        <div class="px-5 py-4 border-b border-kick-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Drops Queue</h2>
+            <span id="queueCountBadge" class="px-2 py-0.5 rounded bg-kick-bg border border-kick-border text-xs font-mono text-kick-text tabular-nums">0</span>
+          </div>
+          <span class="text-xs text-kick-dim">Order determines channel priority</span>
+        </div>
+
+        <div id="dropsQueueList" class="divide-y divide-kick-border">
+          <!-- Rendered dynamically via JS -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 2: INVENTORY                                             -->
+    <!-- ============================================================ -->
+    <section id="tab-inventory" class="tab-panel hidden space-y-6">
+
+      <!-- Top Stat Strip -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="bg-kick-card border border-kick-border rounded-lg p-4">
+          <div class="text-xs font-mono uppercase tracking-wider text-kick-muted">Total Claimed</div>
+          <div id="statTotalClaimed" class="mt-2 text-2xl font-mono font-semibold text-kick-text tabular-nums">0</div>
+        </div>
+        <div class="bg-kick-card border border-kick-border rounded-lg p-4">
+          <div class="text-xs font-mono uppercase tracking-wider text-kick-muted">Claimed This Week</div>
+          <div id="statWeeklyClaimed" class="mt-2 text-2xl font-mono font-semibold text-kick-green tabular-nums">0</div>
+        </div>
+        <div class="bg-kick-card border border-kick-border rounded-lg p-4">
+          <div class="text-xs font-mono uppercase tracking-wider text-kick-muted">Pending Account Sync</div>
+          <div id="statPendingSync" class="mt-2 text-2xl font-mono font-semibold text-kick-amber tabular-nums">0</div>
+        </div>
+      </div>
+
+      <!-- Filter Bar & Table Card -->
+      <div class="bg-kick-card border border-kick-border rounded-lg overflow-hidden">
+        <div class="p-4 border-b border-kick-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <!-- Search + Filter Pills -->
+          <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
+            <div class="relative w-full sm:w-64">
+              <svg class="w-4 h-4 text-kick-dim absolute left-3 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input
+                id="inventorySearch"
+                type="text"
+                placeholder="Search claimed items..."
+                class="w-full pl-9 pr-3 py-1.5 rounded bg-kick-bg border border-kick-border text-xs text-kick-text placeholder-kick-dim focus:outline-none focus:border-kick-green"
+              />
+            </div>
+
+            <div class="flex items-center gap-1.5 flex-wrap" id="inventoryFilterPills">
+              <button data-filter="All" class="inv-filter-btn px-2.5 py-1 rounded text-xs font-medium bg-kick-green text-kick-greenText">All</button>
+              <button data-filter="Daily" class="inv-filter-btn px-2.5 py-1 rounded text-xs font-medium bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text">Daily</button>
+              <button data-filter="Weekly" class="inv-filter-btn px-2.5 py-1 rounded text-xs font-medium bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text">Weekly</button>
+              <button data-filter="Event" class="inv-filter-btn px-2.5 py-1 rounded text-xs font-medium bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text">Event</button>
+              <button data-filter="Drop" class="inv-filter-btn px-2.5 py-1 rounded text-xs font-medium bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text">Game Drops</button>
+            </div>
+          </div>
+
+          <!-- Export CSV Button -->
+          <button id="exportCsvBtn" class="px-3 py-1.5 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text flex items-center gap-1.5 self-start lg:self-auto shrink-0 transition-colors">
+            <svg class="w-3.5 h-3.5 text-kick-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Export CSV
+          </button>
+        </div>
+
+        <!-- Responsive Inventory Table -->
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b border-kick-border bg-kick-bg text-[11px] font-mono uppercase tracking-wider text-kick-dim">
+                <th class="py-3 px-4 font-medium">Item</th>
+                <th class="py-3 px-4 font-medium">Game / Category</th>
+                <th class="py-3 px-4 font-medium">Type</th>
+                <th class="py-3 px-4 font-medium">Claimed At</th>
+                <th class="py-3 px-4 font-medium text-right">Sync Status</th>
+              </tr>
+            </thead>
+            <tbody id="inventoryTableBody" class="divide-y divide-kick-border text-sm">
+              <!-- Rendered dynamically via JS -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 3: GAMES                                                 -->
+    <!-- ============================================================ -->
+    <section id="tab-games" class="tab-panel hidden space-y-6">
+
+      <!-- Top Section: Active Scrape List -->
+      <div class="bg-kick-card border border-kick-border rounded-lg overflow-hidden">
+        <div class="px-5 py-4 border-b border-kick-border flex items-center justify-between">
+          <div>
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Active Scrape List</h2>
+            <p class="text-xs text-kick-dim mt-0.5">Games monitored in priority order for active Kick drop campaigns.</p>
+          </div>
+          <span id="activeGamesCount" class="px-2 py-0.5 rounded bg-kick-bg border border-kick-border text-xs font-mono text-kick-text tabular-nums">0</span>
+        </div>
+
+        <div id="activeGamesList" class="divide-y divide-kick-border">
+          <!-- Rendered dynamically via JS -->
+        </div>
+      </div>
+
+      <!-- Bottom Section: Add Games to Scrape -->
+      <div class="bg-kick-card border border-kick-border rounded-lg p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Add Games to Scrape</h2>
+            <p class="text-xs text-kick-dim mt-0.5">Select from popular Kick categories or add a custom category slug.</p>
+          </div>
+        </div>
+
+        <!-- Search & Custom Quick-Add -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div class="relative">
+            <svg class="w-4 h-4 text-kick-dim absolute left-3 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input
+              id="gameCatalogSearch"
+              type="text"
+              placeholder="Filter available games..."
+              class="w-full pl-9 pr-3 py-2 rounded bg-kick-bg border border-kick-border text-xs text-kick-text placeholder-kick-dim focus:outline-none focus:border-kick-green"
+            />
+          </div>
+
+          <div class="flex gap-2">
+            <input
+              id="customGameInput"
+              type="text"
+              placeholder="Custom game name or slug (e.g. apex-legends)"
+              class="flex-1 px-3 py-2 rounded bg-kick-bg border border-kick-border text-xs text-kick-text placeholder-kick-dim focus:outline-none focus:border-kick-green"
+            />
+            <button id="addCustomGameBtn" class="px-3.5 py-2 rounded bg-kick-green text-kick-greenText text-xs font-semibold hover:bg-[#46db14] transition-colors shrink-0">
+              + Add Custom
+            </button>
+          </div>
+        </div>
+
+        <!-- Available Games Grid -->
+        <div id="availableGamesGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+          <!-- Rendered dynamically via JS -->
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 4: SETTINGS                                              -->
+    <!-- ============================================================ -->
+    <section id="tab-settings" class="tab-panel hidden space-y-6">
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+        <!-- Card 1: Watcher & Connections -->
+        <div class="bg-kick-card border border-kick-border rounded-lg p-5 space-y-5">
+          <div class="border-b border-kick-border pb-3">
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Watcher & Connections</h2>
+          </div>
+
+          <!-- Concurrent Connections -->
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <label for="concurrentSlider" class="text-sm font-medium text-kick-text">Concurrent Connections</label>
+              <span id="concurrentValue" class="px-2 py-0.5 rounded bg-kick-bg border border-kick-border font-mono text-xs text-kick-green tabular-nums">1</span>
+            </div>
+            <input id="concurrentSlider" type="range" min="1" max="5" value="1" class="w-full" />
+            <p class="text-xs text-kick-dim mt-2">
+              Kick credits 1 active drop channel at a time. Extra slots monitor backup channels and pre-warm sessions for instant failover.
+            </p>
+          </div>
+
+          <!-- Heartbeat Interval -->
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <label for="heartbeatInput" class="text-sm font-medium text-kick-text">Heartbeat Interval (seconds)</label>
+              <p class="text-xs text-kick-dim mt-0.5">Frequency of headless watch pings sent to Kick.</p>
+            </div>
+            <input
+              id="heartbeatInput"
+              type="number"
+              min="30"
+              max="180"
+              value="60"
+              class="w-20 px-2.5 py-1.5 rounded bg-kick-bg border border-kick-border font-mono text-xs text-kick-text text-right tabular-nums focus:outline-none focus:border-kick-green"
+            />
+          </div>
+
+          <!-- Toggles -->
+          <div class="space-y-3.5 pt-2 border-t border-kick-border">
+            <label class="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div class="text-sm font-medium text-kick-text">Auto-Claim Drops</div>
+                <div class="text-xs text-kick-dim">Automatically claim completed game drops.</div>
+              </div>
+              <input id="toggleAutoClaimDrops" type="checkbox" checked class="kick-check" />
+            </label>
+
+            <label class="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div class="text-sm font-medium text-kick-text">Auto-Claim Daily/Weekly Rewards</div>
+                <div class="text-xs text-kick-dim">Claim platform watch chests as soon as unlocked.</div>
+              </div>
+              <input id="toggleAutoClaimRewards" type="checkbox" checked class="kick-check" />
+            </label>
+
+            <label class="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div class="text-sm font-medium text-kick-text">Mine Fallback Games</div>
+                <div class="text-xs text-kick-dim">Watch general drop campaigns when priority list has no live streams.</div>
+              </div>
+              <input id="toggleFallbackGames" type="checkbox" checked class="kick-check" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Card 2: Notifications & Alerts -->
+        <div class="bg-kick-card border border-kick-border rounded-lg p-5 space-y-5">
+          <div class="border-b border-kick-border pb-3">
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Notifications & Alerts</h2>
+          </div>
+
+          <!-- Discord Webhook URL -->
+          <div>
+            <label for="discordWebhookInput" class="block text-sm font-medium text-kick-text mb-1.5">Discord Webhook URL</label>
+            <div class="flex gap-2">
+              <input
+                id="discordWebhookInput"
+                type="password"
+                value=""
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://discord.com/api/webhooks/..."
+                class="flex-1 px-3 py-2 rounded bg-kick-bg border border-kick-border font-mono text-xs text-kick-text placeholder-kick-dim focus:outline-none focus:border-kick-green"
+              />
+              <button id="testWebhookBtn" type="button" class="px-3 py-2 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text shrink-0 transition-colors">
+                Test Webhook
+              </button>
+            </div>
+          </div>
+
+          <!-- Alert Checkboxes -->
+          <div class="space-y-3 pt-2 border-t border-kick-border">
+            <div class="text-xs font-mono uppercase tracking-wider text-kick-dim mb-1">Trigger Events</div>
+            <label class="flex items-center gap-3 cursor-pointer text-sm text-kick-text">
+              <input id="toggleNotifyDrop" type="checkbox" checked class="kick-check" />
+              <span>Alert on Drop Claimed</span>
+            </label>
+            <label class="flex items-center gap-3 cursor-pointer text-sm text-kick-text">
+              <input id="toggleNotifyDisconnect" type="checkbox" checked class="kick-check" />
+              <span>Alert on Disconnect / Auth Expiry</span>
+            </label>
+            <label class="flex items-center gap-3 cursor-pointer text-sm text-kick-text">
+              <input id="toggleNotifyReward" type="checkbox" checked class="kick-check" />
+              <span>Alert on Daily/Weekly Reward</span>
+            </label>
+            <label class="flex items-center gap-3 cursor-pointer text-sm text-kick-text">
+              <input id="toggleNotifyCampaign" type="checkbox" class="kick-check" />
+              <span>Alert on New Campaign Discovered</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Card: Accounts & Connections -->
+        <div class="lg:col-span-2 bg-kick-card border border-kick-border rounded-lg p-5 space-y-4">
+          <div class="border-b border-kick-border pb-3 flex items-center justify-between gap-3">
+            <div>
+              <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Accounts &amp; Connections</h2>
+              <p class="text-xs text-kick-dim mt-0.5">Kick account links and campaign service connections required for drop claims.</p>
+            </div>
+            <button id="reloadConnectionsBtn" type="button" class="px-2.5 py-1 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text shrink-0 transition-colors">Refresh</button>
+          </div>
+          <div id="connectionsList" class="space-y-3">
+            <div class="text-xs text-kick-dim">Loading connections...</div>
+          </div>
+        </div>
+
+        <!-- Card 3: Account & Session (Full Width on Desktop) -->
+        <div class="lg:col-span-2 bg-kick-card border border-kick-border rounded-lg p-5 space-y-5">
+          <div class="border-b border-kick-border pb-3">
+            <h2 class="text-xs font-mono uppercase tracking-wider text-kick-muted">Account & Session</h2>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- Account Display -->
+            <div class="flex flex-col justify-between gap-4 p-4 rounded-md bg-kick-bg border border-kick-border">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                  <div id="accountAvatar" class="w-10 h-10 rounded bg-kick-card border border-kick-border flex items-center justify-center font-mono font-bold text-sm text-kick-green">
+                    --
+                  </div>
+                  <div>
+                    <div id="accountUsername" class="text-sm font-semibold text-kick-text font-mono">Not signed in</div>
+                    <div id="accountId" class="text-xs text-kick-dim">Kick Account ID: -</div>
+                  </div>
+                </div>
+                <span id="settingsSessionBadge" class="px-2 py-0.5 rounded bg-[#132610] border border-[#244D1B] text-[11px] font-mono text-kick-green">
+                  Session Valid
+                </span>
+              </div>
+
+              <div class="flex flex-wrap gap-2">
+                <button id="importCookiesBtn" type="button" class="px-3 py-1.5 rounded bg-kick-green text-kick-greenText hover:bg-[#46db14] text-xs font-semibold transition-colors">
+                  Import Cookies
+                </button>
+                <button id="reauthBtn" type="button" class="px-3 py-1.5 rounded bg-kick-card border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text transition-colors">
+                  Re-authenticate Kick Session
+                </button>
+                <button id="logoutBtn" type="button" class="px-3 py-1.5 rounded bg-[#2A1215] border border-[#7F1D1D] hover:bg-[#3A181C] text-xs font-medium text-[#FCA5A5] transition-colors">
+                  Disconnect / Logout
+                </button>
+              </div>
+            </div>
+
+            <!-- Backend API Endpoint -->
+            <div class="flex flex-col justify-between gap-3">
+              <div>
+                <label for="apiEndpointInput" class="block text-sm font-medium text-kick-text mb-1.5">Backend API Endpoint URL</label>
+                <input
+                  id="apiEndpointInput"
+                  type="url"
+                  value=""
+                  readonly
+                  class="w-full px-3 py-2 rounded bg-kick-bg border border-kick-border font-mono text-xs text-kick-text focus:outline-none focus:border-kick-green"
+                />
+                <p class="text-xs text-kick-dim mt-1.5">
+                  Local miner UI API served on this host. The runner daemon polls settings.json between ticks.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Sticky / Bottom Save Settings Bar -->
+      <div class="bg-kick-card border border-kick-border rounded-lg p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <span class="text-xs text-kick-muted">Changes apply immediately to the active miner daemon upon saving.</span>
+        <button id="saveSettingsBtn" type="button" class="px-5 py-2 rounded bg-kick-green text-kick-greenText text-xs font-semibold hover:bg-[#46db14] transition-colors">
+          Save Settings
+        </button>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- ==================== COOKIE IMPORT MODAL ==================== -->
+  <div id="cookieImportModal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="cookieImportTitle">
+    <div class="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-kick-card border border-kick-border rounded-lg p-5 space-y-4">
+      <div class="flex items-start justify-between gap-4 border-b border-kick-border pb-3">
+        <div>
+          <h2 id="cookieImportTitle" class="text-sm font-semibold text-kick-text">Import Kick Cookies</h2>
+          <p class="text-xs text-kick-dim mt-0.5">Paste or upload a Cookie-Editor JSON export from a logged-in kick.com tab.</p>
+        </div>
+        <button id="cookieImportCloseBtn" type="button" class="text-kick-muted hover:text-kick-text text-lg leading-none" aria-label="Close">&times;</button>
+      </div>
+
+      <ol class="list-decimal list-inside space-y-1 text-xs text-kick-dim">
+        <li>Sign in at <span class="text-kick-text">kick.com</span> in your browser.</li>
+        <li>Open the Cookie-Editor extension and choose <span class="text-kick-text">Export &rarr; JSON</span>.</li>
+        <li>Paste the JSON below or load the exported <code>.json</code> file.</li>
+      </ol>
+
+      <div>
+        <label for="cookieFileInput" class="block text-xs font-medium text-kick-text mb-1.5">Load Cookie-Editor JSON file</label>
+        <input id="cookieFileInput" type="file" accept=".json,application/json" class="block w-full text-xs text-kick-dim file:mr-3 file:px-3 file:py-1.5 file:rounded file:bg-kick-bg file:border file:border-kick-border file:text-kick-text file:text-xs hover:file:bg-kick-hover" />
+      </div>
+
+      <div>
+        <label for="cookieJsonInput" class="block text-xs font-medium text-kick-text mb-1.5">Cookie JSON</label>
+        <textarea id="cookieJsonInput" rows="7" spellcheck="false" placeholder='[{"name":"session_token","value":"...","domain":".kick.com"}]' class="w-full px-3 py-2 rounded bg-kick-bg border border-kick-border font-mono text-[11px] text-kick-text focus:outline-none focus:border-kick-green"></textarea>
+      </div>
+
+      <p class="text-[11px] text-kick-dim">
+        Cookies stay on this server in <code>config/cookies/kick.com.json</code>. Existing Cloudflare cookies are kept; login cookies are replaced and the old jar is backed up first. Values are never logged.
+      </p>
+
+      <div id="cookieImportError" class="hidden text-xs text-[#FCA5A5] bg-[#2A1215] border border-[#7F1D1D] rounded px-3 py-2"></div>
+
+      <div class="flex flex-wrap justify-end gap-2 pt-1">
+        <button id="cookieImportCancelBtn" type="button" class="px-3 py-1.5 rounded bg-kick-bg border border-kick-border hover:bg-kick-hover text-xs font-medium text-kick-text transition-colors">Cancel</button>
+        <button id="cookieImportSubmitBtn" type="button" class="px-4 py-1.5 rounded bg-kick-green text-kick-greenText hover:bg-[#46db14] text-xs font-semibold transition-colors">Import Cookies</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOAST NOTIFICATION ==================== -->
+  <div id="toastContainer" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

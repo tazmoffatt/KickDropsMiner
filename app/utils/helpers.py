@@ -76,8 +76,10 @@ def _migrate_portable_data(resource_dir, data_dir):
 
 # Initialize paths
 APP_DIR = _resolve_app_dir()
-DATA_DIR = _resolve_data_dir(APP_DIR)
+DATA_DIR = os.environ.get("KICK_DATA_DIR", "/config")
+os.makedirs(DATA_DIR, exist_ok=True)
 _migrate_portable_data(APP_DIR, DATA_DIR)
+
 COOKIES_DIR = os.path.join(DATA_DIR, "cookies")
 CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
 CHROME_DATA_DIR = os.path.join(DATA_DIR, "chrome_data")

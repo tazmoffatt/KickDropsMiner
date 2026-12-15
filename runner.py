@@ -1,0 +1,1400 @@
+﻿#!/usr/bin/env python3
+"""Headless Kick drops runner.
+
+Auto-joins active Kick drop campaigns for the games listed in
+/config/settings.json, watches one live channel per campaign, and rotates to a
+different channel when the current one goes offline or the campaign ends.
+
+Login: import Kick cookies from the dashboard, or place them in
+/config/cookies/kick.com.json. The runner merges login cookies with the
+Cloudflare clearance solved by FlareSolverr.
+"""
+
+import hashlib
+import json
+import os
+import re
+import signal
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from core.api import (  # noqa: E402
+    fetch_drop_campaigns,
+    is_campaign_expired,
+    kick_live_status_by_api,
+)
+from core.worker import StreamWorker  # noqa: E402
+
+DATA_DIR = os.environ.get("KICK_DATA_DIR", "/config")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+CAMPAIGNS_FILE = os.path.join(DATA_DIR, "campaigns.json")
+STATUS_FILE = os.path.join(DATA_DIR, "status.json")
+PROGRESS_SECONDS = max(30, int(os.environ.get("PROGRESS_SECONDS", "120")))
+TOKEN_FILE = os.path.join(DATA_DIR, "session_token")
+COOKIE_FILE = os.path.join(DATA_DIR, "cookies", "kick.com.json")
+COOKIE_EDITOR_FILE = os.path.join(DATA_DIR, "cookies", "cookie-editor.json")
+UA_FILE = os.path.join(DATA_DIR, "user_agent.txt")
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+FS_URL = os.environ.get("FLARESOLVERR_URL", "http://flaresolverr:8191/v1").rstrip("/")
+
+# Cookies that carry your login; these override FlareSolverr's anonymous values.
+AUTH_COOKIE_NAMES = {"session_token", "kick_session", "KP_UIDz", "KP_UIDz-ssn", "_iidt"}
+
+_SAMESITE = {
+    "no_restriction": "None",
+    "none": "None",
+    "unspecified": "None",
+    "lax": "Lax",
+    "strict": "Strict",
+}
+
+DEFAULTS = {
+    "games": ["Fortnite", "Counter-Strike 2"],
+    "max_campaigns": 3,
+    "refresh_minutes": 30,
+    "flaresolverr_url": FS_URL,
+    "hide_player": True,
+    "mute": True,
+    "force_160p": True,
+    "auto_claim": True,
+    "auto_claim_rewards": True,
+    "fallback_games": True,
+    "heartbeat_seconds": 60,
+    "paused_until": 0,
+    "disabled_games": [],
+    "ignored_campaigns": [],
+    "campaign_priority": [],
+    "discord_webhook": "",
+    "notify_on_drop_claim": True,
+    "notify_on_disconnect": True,
+    "notify_on_reward_claim": True,
+    "notify_on_new_campaign": False,
+}
+
+CLAIMS_LIMIT = 200
+COMMAND_FILE = os.path.join(DATA_DIR, "command.json")
+
+_running = True
+RUNTIME = {
+    "claims": [],
+    "claim_attempts": {},
+    "last_error": None,
+    "session_ok": None,
+    "rewards": [],
+    "streak": {},
+    "queue": [],
+    "progress_by_id": {},
+    "account": {},
+    "paused": False,
+    "idle_reason": "",
+}
+
+
+def log(*args):
+    print(time.strftime("[%H:%M:%S]"), *args, flush=True)
+
+
+def write_private_json(path, payload):
+    """Atomically write a secret JSON file with owner-only permissions."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def load_settings():
+    settings = dict(DEFAULTS)
+    if os.path.exists(SETTINGS_FILE):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
+                settings.update(json.load(fh))
+        except Exception as exc:  # noqa: BLE001
+            log("settings.json invalid, using defaults:", exc)
+    return settings
+
+
+def write_campaigns(campaigns):
+    """Snapshot of active campaign games for the settings UI."""
+    games = {}
+    for campaign in campaigns:
+        if campaign.get("status") != "active" or is_campaign_expired(campaign):
+            continue
+        game = (campaign.get("game") or campaign.get("game_slug") or "").strip()
+        if not game:
+            continue
+        games[game] = games.get(game, 0) + 1
+    payload = {
+        "updated": int(time.time()),
+        "games": [
+            {"name": name, "campaigns": count}
+            for name, count in sorted(games.items(), key=lambda item: item[0].lower())
+        ],
+    }
+    tmp = CAMPAIGNS_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+        os.replace(tmp, CAMPAIGNS_FILE)
+    except OSError as exc:  # noqa: BLE001 - UI snapshot is optional
+        log("campaigns.json write failed:", exc)
+
+
+def normalize(text):
+    text = (text or "").lower().replace("-", " ").replace("_", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def game_matches(campaign, games):
+    haystack = normalize(" ".join([campaign.get("game") or "", campaign.get("game_slug") or ""]))
+    return any(normalize(game) and normalize(game) in haystack for game in games)
+
+
+def reward_needs_watch(reward):
+    """True when an active reward case still needs watch time."""
+    if not isinstance(reward, dict):
+        return False
+    if reward.get("status") in ("claimed", "claimable"):
+        return False
+    threshold = reward.get("threshold") or 0
+    progress = reward.get("progress") or 0
+    return threshold > 0 and progress < threshold
+
+
+def any_reward_needs_watch(rewards):
+    return any(reward_needs_watch(reward) for reward in (rewards or []))
+
+
+def pick_fallback_campaign(campaigns, cooldowns, now):
+    """Pick any active campaign to watch for watch-time rewards."""
+    candidates = [
+        campaign
+        for campaign in campaigns
+        if campaign.get("status") == "active"
+        and not is_campaign_expired(campaign)
+        and cooldowns.get(campaign.get("id"), 0) <= now
+    ]
+    candidates.sort(
+        key=lambda campaign: (
+            1 if campaign.get("connect_url") else 0,
+            0 if campaign.get("category_id") else 1,
+            str(campaign.get("name") or "").lower(),
+        )
+    )
+    return candidates[0] if candidates else None
+
+
+def refresh_clearance(url, settings):
+    """Let FlareSolverr solve Cloudflare and reuse its cookies + User-Agent.
+
+    FlareSolverr's full cookie set is used (a partial set gets challenged), with
+    the login cookies from the user's export overlaid on top.
+    """
+    fs_url = settings.get("flaresolverr_url") or FS_URL
+    try:
+        payload = json.dumps({"cmd": "request.get", "url": url, "maxTimeout": 90000}).encode()
+        request = urllib.request.Request(
+            fs_url, data=payload, headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.load(response)
+    except Exception as exc:  # noqa: BLE001
+        log("flaresolverr unavailable:", exc)
+        return False
+
+    solution = data.get("solution") or {}
+    ua = solution.get("userAgent")
+    fs_cookies = solution.get("cookies") or []
+    if data.get("status") != "ok" or not ua:
+        log("flaresolverr failed:", data.get("message"))
+        return False
+
+    with open(UA_FILE, "w", encoding="utf-8") as fh:
+        fh.write(ua)
+
+    # Current jar (logged-in session, if any) is the base; FlareSolverr cookies
+    # override everything except the login cookies.
+    base = _read_cookies()
+    if not base and os.path.exists(COOKIE_EDITOR_FILE):
+        try:
+            with open(COOKIE_EDITOR_FILE, "r", encoding="utf-8") as fh:
+                base = [normalize_cookie(c) for c in json.load(fh) if isinstance(c, dict)]
+            base = [c for c in base if c]
+        except Exception:  # noqa: BLE001
+            base = []
+    auth = {c["name"]: c for c in base if c.get("name") in AUTH_COOKIE_NAMES}
+
+    merged = []
+    seen = set()
+    for cookie in fs_cookies:
+        name = cookie.get("name")
+        if not name or name in seen:
+            continue
+        if name in auth:
+            merged.append(auth[name])
+        else:
+            entry = {
+                "name": name,
+                "value": cookie.get("value"),
+                "domain": cookie.get("domain") or ".kick.com",
+                "path": cookie.get("path") or "/",
+                "secure": bool(cookie.get("secure", True)),
+            }
+            if cookie.get("expiry"):
+                entry["expiry"] = int(cookie["expiry"])
+            merged.append(entry)
+        seen.add(name)
+    for name, entry in auth.items():
+        if name not in seen:
+            merged.append(entry)
+
+    write_private_json(COOKIE_FILE, merged)
+    log("clearance refreshed via flaresolverr:", len(merged), "cookies, UA", ua[:40] + "...")
+    return True
+
+
+def first_channel_url(campaign):
+    for channel in campaign.get("channels") or []:
+        if channel.get("url"):
+            return channel["url"]
+    return "https://kick.com"
+
+
+def normalize_cookie(cookie):
+    """Convert a Cookie-Editor export entry to a Selenium add_cookie payload."""
+    name = cookie.get("name")
+    value = cookie.get("value")
+    if not name or value is None:
+        return None
+    entry = {
+        "name": name,
+        "value": value,
+        "domain": cookie.get("domain") or ".kick.com",
+        "path": cookie.get("path") or "/",
+        "secure": bool(cookie.get("secure", True)),
+    }
+    if cookie.get("httpOnly"):
+        entry["httpOnly"] = True
+    same_site = _SAMESITE.get(str(cookie.get("sameSite") or "lax").lower())
+    if same_site:
+        entry["sameSite"] = same_site
+    if not cookie.get("session") and cookie.get("expirationDate"):
+        try:
+            entry["expiry"] = int(float(cookie["expirationDate"]))
+        except (TypeError, ValueError):
+            pass
+    return entry
+
+
+def ensure_cookies():
+    """Prepare cookies for Selenium.
+
+    Priority:
+    1. `config/cookies/kick.com.json` already exists (logged-in session) -> keep it.
+    2. `config/cookies/cookie-editor.json` (raw Cookie-Editor export) -> convert.
+    3. a bare `config/session_token` file.
+    """
+    try:
+        if os.path.exists(COOKIE_FILE):
+            try:
+                os.chmod(COOKIE_FILE, 0o600)
+            except OSError:
+                pass
+            log("using existing cookies/kick.com.json")
+            return True
+
+        if os.path.exists(COOKIE_EDITOR_FILE):
+            with open(COOKIE_EDITOR_FILE, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            entries = [normalize_cookie(cookie) for cookie in raw if isinstance(cookie, dict)]
+            entries = [entry for entry in entries if entry]
+            if entries:
+                write_private_json(COOKIE_FILE, entries)
+                log("cookies imported:", len(entries), "from cookie-editor.json")
+                return True
+
+        token = ""
+        if os.path.exists(TOKEN_FILE):
+            with open(TOKEN_FILE, "r", encoding="utf-8") as fh:
+                token = fh.read().strip()
+        if not token:
+            log("WARNING: no Kick login cookies.")
+            log("WARNING: open dashboard Settings -> Import Cookies; streams play but drops will NOT be credited.")
+            return False
+
+        cookies = [
+            {
+                "name": "session_token",
+                "value": token,
+                "domain": ".kick.com",
+                "path": "/",
+                "secure": True,
+                "httpOnly": True,
+            }
+        ]
+        write_private_json(COOKIE_FILE, cookies)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log("cookie setup failed:", exc)
+        return False
+
+
+def _read_cookies():
+    try:
+        with open(COOKIE_FILE, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def auth_cookie_signature():
+    """Hash the login cookies so hot reload detects imports without logging them."""
+    cookies = _read_cookies()
+    if not isinstance(cookies, list):
+        return ""
+    pairs = sorted(
+        (str(cookie.get("name")), str(cookie.get("value")))
+        for cookie in cookies
+        if isinstance(cookie, dict)
+        and cookie.get("name") in AUTH_COOKIE_NAMES
+        and cookie.get("value") is not None
+    )
+    if not pairs:
+        return ""
+    return hashlib.sha256(json.dumps(pairs).encode("utf-8")).hexdigest()
+
+
+def _api_headers():
+    cookies = _read_cookies()
+    cookie_header = "; ".join(
+        f"{cookie['name']}={cookie['value']}"
+        for cookie in cookies
+        if cookie.get("name") and cookie.get("value") is not None
+    )
+    token = next(
+        (cookie.get("value") for cookie in cookies if cookie.get("name") == "session_token"),
+        "",
+    )
+    headers = {
+        "User-Agent": UA,
+        "Accept": "application/json",
+        "Origin": "https://kick.com",
+        "Referer": "https://kick.com/",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
+def kick_json(url, method="GET", payload=None, timeout=20):
+    """Call a Kick API endpoint with the stored session. Returns (status, body)."""
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = _api_headers()
+    if data:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+            try:
+                return response.status, json.loads(raw or b"null")
+            except ValueError:
+                return response.status, raw.decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            return exc.code, json.loads(raw or b"null")
+        except ValueError:
+            return exc.code, raw.decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        return None, str(exc)
+
+
+def auth_check():
+    """Return True/False/None: does Kick accept the stored session?"""
+    status, _ = fetch_progress()
+    return status
+
+
+def fetch_progress():
+    """Return (status, progress entries). status: True/False/None."""
+    if not _read_cookies():
+        return None, []
+    status, payload = kick_json("https://web.kick.com/api/v1/drops/progress", timeout=15)
+    if status == 200 and isinstance(payload, dict):
+        data = payload.get("data", [])
+        return True, data if isinstance(data, list) else []
+    if status is None:
+        return None, []
+    return status == 200, []
+
+
+def fetch_account():
+    """Current Kick account id/username (never the email or cookies)."""
+    status, payload = kick_json("https://kick.com/api/v1/user", timeout=15)
+    if status != 200 or not isinstance(payload, dict):
+        return {}
+    username = payload.get("username") or payload.get("slug") or ""
+    user_id = payload.get("id")
+    if not username and user_id is None:
+        return {}
+    return {"id": user_id, "username": username}
+
+
+def fetch_linked_accounts():
+    """Kick account links (Discord, etc.) from Settings > Connections."""
+    status, payload = kick_json("https://kick.com/api/v2/linked-accounts")
+    if status != 200 or not isinstance(payload, dict):
+        return []
+    data = payload.get("data") or {}
+    accounts = data.get("linked_accounts") if isinstance(data, dict) else []
+    out = []
+    for account in accounts or []:
+        if isinstance(account, dict) and account.get("provider"):
+            out.append(
+                {
+                    "provider": account.get("provider"),
+                    "username": account.get("provider_username") or "",
+                }
+            )
+    return out
+
+
+def fetch_org_accounts():
+    """Drops organization connections linked to this Kick account."""
+    status, payload = kick_json("https://web.kick.com/api/v1/drops/linked-accounts")
+    if status != 200 or not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    accounts = data if isinstance(data, list) else []
+    keep = ("organization_id", "organization_name", "name", "provider", "provider_username", "username")
+    out = []
+    for account in accounts:
+        if not isinstance(account, dict):
+            continue
+        entry = {key: account.get(key) for key in keep if account.get(key) is not None}
+        if entry.get("organization_id") or entry.get("provider"):
+            out.append(entry)
+    return out
+
+
+def fetch_reward_challenges():
+    """Daily / weekly / seasonal watch-time reward cases (Rewards Hub)."""
+    status, payload = kick_json("https://web.kick.com/api/v1/gamification/challenges")
+    if status != 200 or not isinstance(payload, dict):
+        return []
+    items = payload.get("data")
+    if not isinstance(items, list):
+        return []
+    rewards = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        condition = item.get("condition") or {}
+        period = item.get("active_period") or item.get("window") or {}
+        if not isinstance(condition, dict):
+            condition = {}
+        if not isinstance(period, dict):
+            period = {}
+        rewards.append(
+            {
+                "id": item.get("id"),
+                "name": item.get("name") or "Reward",
+                "recurrence": item.get("recurrence") or "",
+                "status": item.get("status") or "in_progress",
+                "progress": condition.get("progress", 0) or 0,
+                "threshold": condition.get("threshold", 0) or 0,
+                "type": condition.get("type") or "",
+                "contributes_to_streak": bool(item.get("contributes_to_streak")),
+                "starts_at": period.get("starts_at"),
+                "ends_at": period.get("ends_at"),
+                "description": item.get("description") or "",
+            }
+        )
+    return rewards
+
+
+def fetch_streak():
+    status, payload = kick_json("https://web.kick.com/api/v1/gamification/streak")
+    if status != 200 or not isinstance(payload, dict):
+        return {}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return {}
+    window = data.get("window") if isinstance(data.get("window"), dict) else {}
+    return {
+        "current_streak": data.get("current_streak", 0) or 0,
+        "cells": window.get("cells") or [],
+    }
+
+
+def claim_reward_challenge(challenge_id):
+    status, body = kick_json(
+        f"https://web.kick.com/api/v1/gamification/challenges/{challenge_id}/claim",
+        method="POST",
+    )
+    return status is not None and 200 <= status < 300, body
+
+
+def reward_winner_name(body):
+    if not isinstance(body, dict):
+        return ""
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return ""
+    for key in ("winner", "consolation", "reward"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            for field in ("name", "title", "type", "display_name"):
+                if value.get(field):
+                    return str(value[field])
+    return ""
+
+
+def is_discord_webhook(url):
+    """Only accept Discord webhook URLs; keep the token out of logs."""
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    allowed = host == "discord.com" or host.endswith(".discord.com")
+    allowed = allowed or host == "discordapp.com" or host.endswith(".discordapp.com")
+    return parsed.scheme == "https" and allowed and parsed.path.startswith("/api/webhooks/")
+
+
+def maybe_notify(settings, flag, title, description, color=0x10B981):
+    """Send a webhook notification only when the matching trigger is enabled."""
+    default = flag != "notify_on_new_campaign"
+    if not settings.get(flag, default):
+        return
+    notify_discord(settings.get("discord_webhook") or "", title, description, color)
+
+
+def notify_discord(webhook_url, title, description, color=0x10B981):
+    """Post a small embed to a user-supplied Discord webhook. Never raises."""
+    url = (webhook_url or "").strip()
+    if not url:
+        return
+    if not is_discord_webhook(url):
+        log("discord webhook ignored: not a Discord webhook URL")
+        return
+    payload = {
+        "username": "Kick Drops Miner",
+        "embeds": [
+            {
+                "title": title[:256],
+                "description": str(description)[:4000],
+                "color": color,
+            }
+        ],
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": UA},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            response.read()
+    except urllib.error.HTTPError as exc:
+        log("discord webhook failed: HTTP", exc.code)
+    except Exception as exc:  # noqa: BLE001
+        log("discord webhook failed:", type(exc).__name__)
+
+
+def claim_reward(campaign_id, reward_id):
+    status, body = kick_json(
+        "https://web.kick.com/api/v1/drops/claim",
+        method="POST",
+        payload={"reward_id": reward_id, "campaign_id": campaign_id},
+    )
+    return status is not None and 200 <= status < 300, body
+
+
+def claim_error_info(body):
+    detail = ""
+    connect_url = ""
+    if isinstance(body, dict):
+        data = body.get("data")
+        if isinstance(data, dict):
+            detail = data.get("details") or data.get("detail") or data.get("type") or ""
+            connect_url = data.get("connect_url") or ""
+        detail = detail or body.get("message") or body.get("error") or ""
+        if isinstance(detail, dict):
+            detail = json.dumps(detail)
+    elif body:
+        detail = str(body)
+    return str(detail)[:300], str(connect_url or "")
+
+
+def attach_campaign_metadata(campaigns):
+    """Add connect_url/organization fields stripped by core.api's campaign mapper."""
+    status, payload = kick_json("https://web.kick.com/api/v1/drops/campaigns", timeout=30)
+    if status != 200 or not isinstance(payload, dict):
+        return
+    raw = payload.get("data")
+    if not isinstance(raw, list):
+        return
+    by_id = {item.get("id"): item for item in raw if isinstance(item, dict)}
+    for campaign in campaigns:
+        source = by_id.get(campaign.get("id"))
+        if not source:
+            continue
+        org = source.get("organization") or {}
+        if isinstance(org, dict):
+            campaign["organization_id"] = org.get("id") or source.get("organization_id") or ""
+            campaign["organization"] = org.get("name") or org.get("slug") or ""
+        else:
+            campaign["organization_id"] = source.get("organization_id") or ""
+            campaign["organization"] = str(org or "")
+        campaign["connect_url"] = source.get("connect_url") or ""
+        campaign["url"] = source.get("url") or ""
+
+
+def compute_connections(campaigns, entries, linked_accounts, org_accounts):
+    """Group active campaigns by the external service they need connected."""
+    progress_by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
+    linked_orgs = {str(item.get("organization_id")) for item in org_accounts if item.get("organization_id")}
+    groups = {}
+    for campaign in campaigns:
+        if campaign.get("status") != "active" or is_campaign_expired(campaign):
+            continue
+        connect_url = (campaign.get("connect_url") or "").strip()
+        if not connect_url:
+            continue
+        org_id = str(campaign.get("organization_id") or "").strip()
+        entry = progress_by_id.get(campaign.get("id")) or {}
+        connected = None
+        if isinstance(entry, dict) and "user_app_connected" in entry:
+            connected = bool(entry.get("user_app_connected"))
+        elif org_id and org_id in linked_orgs:
+            connected = True
+        key = org_id or connect_url
+        group = groups.get(key)
+        if not group:
+            group = {
+                "organization_id": org_id,
+                "organization": campaign.get("organization") or "",
+                "connect_url": connect_url,
+                "connected": False,
+                "known": connected is not None,
+                "campaigns": [],
+            }
+            groups[key] = group
+        if connected is True:
+            group["connected"] = True
+            group["known"] = True
+        elif connected is False:
+            group["connected"] = False
+            group["known"] = True
+        entry_ref = {
+            "id": campaign.get("id"),
+            "name": campaign.get("name"),
+            "game": campaign.get("game") or "",
+        }
+        if entry_ref not in group["campaigns"]:
+            group["campaigns"].append(entry_ref)
+    return {
+        "linked_accounts": linked_accounts,
+        "org_accounts": org_accounts,
+        "campaigns": sorted(
+            groups.values(), key=lambda g: (bool(g["connected"]), (g["organization"] or "").lower())
+        ),
+    }
+
+
+def load_runtime():
+    try:
+        with open(STATUS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        claims = data.get("claims")
+        if isinstance(claims, list):
+            RUNTIME["claims"] = claims[-CLAIMS_LIMIT:]
+    except (OSError, ValueError):
+        pass
+
+
+def write_status(records, entries, connections, settings, error=None):
+    progress_by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
+    watching = []
+    for campaign_id, watcher in records.items():
+        campaign = watcher.campaign
+        entry = progress_by_id.get(campaign_id) or {}
+        rewards = []
+        for reward in entry.get("rewards", []) if isinstance(entry, dict) else []:
+            rewards.append(
+                {
+                    "id": reward.get("id"),
+                    "name": reward.get("name"),
+                    "progress": reward.get("progress", 0),
+                    "required_units": reward.get("required_units", 0),
+                    "claimed": bool(reward.get("claimed")),
+                }
+            )
+        elapsed = getattr(watcher.worker, "elapsed_seconds", 0) or 0
+        watching.append(
+            {
+                "id": campaign_id,
+                "name": campaign.get("name"),
+                "game": campaign.get("game") or "",
+                "url": watcher.url,
+                "alive": watcher.alive(),
+                "elapsed": int(elapsed),
+                "rewards": rewards,
+                "connect_url": campaign.get("connect_url") or "",
+                "organization": campaign.get("organization") or "",
+                "fallback": bool(campaign.get("_fallback")),
+            }
+        )
+    payload = {
+        "updated": int(time.time()),
+        "session_ok": RUNTIME.get("session_ok"),
+        "error": error,
+        "auto_claim": bool(settings.get("auto_claim", True)),
+        "auto_claim_rewards": bool(settings.get("auto_claim_rewards", True)),
+        "fallback_games": bool(settings.get("fallback_games", True)),
+        "heartbeat_seconds": int(settings.get("heartbeat_seconds", 60)),
+        "paused": bool(RUNTIME.get("paused")),
+        "pause_until": settings.get("paused_until") or 0,
+        "account": RUNTIME.get("account") or {},
+        "games": settings.get("games") or [],
+        "disabled_games": settings.get("disabled_games") or [],
+        "watching": watching,
+        "idle_reason": RUNTIME.get("idle_reason") or "",
+        "queue": RUNTIME.get("queue") or [],
+        "rewards": RUNTIME.get("rewards", []),
+        "streak": RUNTIME.get("streak", {}),
+        "claims": RUNTIME["claims"][-CLAIMS_LIMIT:],
+        "connections": connections,
+    }
+    tmp = STATUS_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2)
+        os.replace(tmp, STATUS_FILE)
+    except OSError as exc:  # noqa: BLE001
+        log("status.json write failed:", exc)
+
+
+def check_progress(records, campaigns, settings):
+    """Log progress, auto-claim finished rewards, and snapshot connections."""
+    status, entries = fetch_progress()
+    if status is not True:
+        message = "no session" if status is None else "session rejected"
+        log("progress check:", message)
+        if RUNTIME.get("last_error") != message:
+            maybe_notify(
+                settings,
+                "notify_on_disconnect",
+                "Kick progress problem",
+                f"Progress check failed: **{message}**\nAuto-claim and drop tracking are paused until the session works again.",
+                0xEF4444,
+            )
+        RUNTIME["last_error"] = message
+        RUNTIME["session_ok"] = False
+        RUNTIME["account"] = {}
+        RUNTIME["entries"] = []
+        connections = compute_connections(campaigns, [], [], fetch_org_accounts())
+        RUNTIME["connections"] = connections
+        write_status(records, [], connections, settings, error=message)
+        return
+    if RUNTIME.get("last_error"):
+        maybe_notify(
+            settings,
+            "notify_on_disconnect",
+            "Kick progress recovered",
+            "Progress checks are working again.",
+            0x10B981,
+        )
+    RUNTIME["session_ok"] = True
+    RUNTIME["last_error"] = None
+    if not RUNTIME.get("account"):
+        RUNTIME["account"] = fetch_account()
+    by_id = {entry.get("id"): entry for entry in entries if isinstance(entry, dict)}
+    RUNTIME["progress_by_id"] = by_id
+    RUNTIME["entries"] = entries
+    auto_claim = bool(settings.get("auto_claim", True))
+    auto_claim_rewards = bool(settings.get("auto_claim_rewards", True))
+    now = time.time()
+    attempts = RUNTIME.setdefault("claim_attempts", {})
+    for campaign_id, watcher in records.items():
+        entry = by_id.get(campaign_id)
+        name = watcher.campaign.get("name")
+        if not entry:
+            log("progress:", name, "| no progress entry yet")
+            continue
+        parts = []
+        for reward in entry.get("rewards", []):
+            reward_name = reward.get("name")
+            progress = reward.get("progress", 0) or 0
+            required = reward.get("required_units", 0) or 0
+            if auto_claim and not reward.get("claimed") and required > 0 and progress >= required:
+                reward_id = reward.get("id")
+                if reward_id and now - attempts.get(reward_id, 0) >= 600:
+                    attempts[reward_id] = now
+                    ok, body = claim_reward(campaign_id, reward_id)
+                    if ok:
+                        reward["claimed"] = True
+                        log("claimed:", name, "|", reward_name)
+                        RUNTIME["claims"].append(
+                            {
+                                "time": int(now),
+                                "kind": "drop",
+                                "game": watcher.campaign.get("game") or "",
+                                "campaign": name,
+                                "reward": reward_name,
+                                "status": "claimed",
+                            }
+                        )
+                        maybe_notify(
+                            settings,
+                            "notify_on_drop_claim",
+                            "Kick drop claimed",
+                            f"**{reward_name}** from **{name}**"
+                            + (f" ({watcher.campaign.get('game')})" if watcher.campaign.get("game") else ""),
+                            0x10B981,
+                        )
+                    else:
+                        detail, connect_url = claim_error_info(body)
+                        log("claim failed:", name, "|", reward_name, "|", detail or "unknown error")
+                        RUNTIME["claims"].append(
+                            {
+                                "time": int(now),
+                                "kind": "drop",
+                                "game": watcher.campaign.get("game") or "",
+                                "campaign": name,
+                                "reward": reward_name,
+                                "status": "failed",
+                                "detail": detail or "unknown error",
+                                "connect_url": connect_url,
+                            }
+                        )
+                        if connect_url:
+                            log("connect required:", connect_url)
+                        maybe_notify(
+                            settings,
+                            "notify_on_drop_claim",
+                            "Kick drop claim failed",
+                            f"**{reward_name}** from **{name}**\n"
+                            + (detail or "unknown error")
+                            + (f"\nConnect required: {connect_url}" if connect_url else ""),
+                            0xEF4444,
+                        )
+            parts.append(
+                f"{reward_name} {progress}/{reward.get('required_units', '?')}"
+                + (" (claimed)" if reward.get("claimed") else "")
+            )
+        log("progress:", name, "|", "; ".join(parts) or "(no rewards)")
+    linked = fetch_linked_accounts()
+    orgs = fetch_org_accounts()
+    connections = compute_connections(campaigns, entries, linked, orgs)
+    RUNTIME["connections"] = connections
+
+    reward_cases = fetch_reward_challenges()
+    if auto_claim_rewards:
+        for reward in reward_cases:
+            threshold = reward.get("threshold") or 0
+            progress = reward.get("progress") or 0
+            ready = reward.get("status") == "claimable" or (
+                reward.get("status") == "in_progress" and threshold > 0 and progress >= threshold
+            )
+            if not ready or not reward.get("id"):
+                continue
+            key = "reward:" + str(reward.get("id"))
+            if now - attempts.get(key, 0) < 600:
+                continue
+            attempts[key] = now
+            ok, body = claim_reward_challenge(reward["id"])
+            if ok:
+                winner = reward_winner_name(body)
+                reward["status"] = "claimed"
+                log("claimed reward:", reward.get("name"), "|", winner or "reward case")
+                RUNTIME["claims"].append(
+                    {
+                        "time": int(now),
+                        "kind": "reward",
+                        "recurrence": reward.get("recurrence") or "",
+                        "game": "Kick Platform",
+                        "campaign": reward.get("name"),
+                        "reward": winner or "Reward case",
+                        "status": "claimed",
+                    }
+                )
+                maybe_notify(
+                    settings,
+                    "notify_on_reward_claim",
+                    "Kick reward case claimed",
+                    f"**{reward.get('name')}**: {winner or 'reward case'}",
+                    0x10B981,
+                )
+            else:
+                detail, _ = claim_error_info(body)
+                log("reward claim failed:", reward.get("name"), "|", detail or "unknown error")
+                RUNTIME["claims"].append(
+                    {
+                        "time": int(now),
+                        "kind": "reward",
+                        "recurrence": reward.get("recurrence") or "",
+                        "game": "Kick Platform",
+                        "campaign": reward.get("name"),
+                        "reward": "Reward case",
+                        "status": "failed",
+                        "detail": detail or "unknown error",
+                    }
+                )
+                maybe_notify(
+                    settings,
+                    "notify_on_reward_claim",
+                    "Kick reward case claim failed",
+                    f"**{reward.get('name')}**\n{detail or 'unknown error'}",
+                    0xEF4444,
+                )
+    RUNTIME["rewards"] = reward_cases
+    RUNTIME["streak"] = fetch_streak()
+    RUNTIME["claims"] = RUNTIME["claims"][-CLAIMS_LIMIT:]
+    write_status(records, entries, connections, settings)
+
+
+def cleanup_chrome_profiles():
+    """Remove leftover per-worker Chrome profiles from previous runs."""
+    import shutil
+
+    try:
+        for name in os.listdir(CHROME_DATA_DIR):
+            if name.startswith("chrome_"):
+                shutil.rmtree(os.path.join(CHROME_DATA_DIR, name), ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def live_channels_in_category(category_id, limit=20):
+    """Top live channels in a Kick category (works without login)."""
+    if not category_id:
+        return []
+    url = (
+        "https://web.kick.com/api/v1/livestreams"
+        f"?limit={limit}&sort=viewer_count_desc&category_id={category_id}"
+    )
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.load(response)
+    except Exception as exc:  # noqa: BLE001
+        log("category lookup failed for", category_id, ":", exc)
+        return []
+
+    data = payload.get("data")
+    streams = data.get("livestreams") if isinstance(data, dict) else data
+    channels = []
+    for stream in streams or []:
+        channel = stream.get("channel") or {}
+        user = channel.get("user") or {}
+        slug = channel.get("slug") or user.get("username")
+        if slug:
+            channels.append("https://kick.com/" + slug)
+    return channels
+
+
+def pick_candidate(campaign, already_watching, skip_url=None):
+    """Pick a live channel for a campaign, preferring its official channels."""
+    official = [channel["url"] for channel in campaign.get("channels", []) if channel.get("url")]
+    official_keys = {normalize(url.rsplit("/", 1)[-1]) for url in official}
+
+    live = live_channels_in_category(campaign.get("category_id"), limit=20)
+    if live and official_keys:
+        preferred = [url for url in live if normalize(url.rsplit("/", 1)[-1]) in official_keys]
+        ordered = preferred + [url for url in live if url not in preferred]
+    elif live:
+        ordered = live
+    else:
+        ordered = official
+
+    for url in ordered:
+        if url not in already_watching and url != skip_url:
+            return url
+
+    # Last resort: check the official list directly for liveness.
+    for url in official:
+        if url in already_watching or url == skip_url:
+            continue
+        status = kick_live_status_by_api(url)
+        if status is not False:
+            return url
+    return None
+
+
+def build_queue_item(campaign, entry, fallback=False):
+    """One ordered watch target for the Progress drops queue."""
+    rewards = entry.get("rewards", []) if isinstance(entry, dict) else []
+    chosen = None
+    for reward in rewards:
+        if not reward.get("claimed"):
+            chosen = reward
+            break
+    if chosen is None and rewards:
+        chosen = rewards[0]
+    return {
+        "id": campaign.get("id"),
+        "name": campaign.get("name") or "",
+        "game": campaign.get("game") or "",
+        "reward": (chosen or {}).get("name") or "",
+        "progress": (chosen or {}).get("progress", 0) or 0,
+        "required": (chosen or {}).get("required_units", 0) or 0,
+        "claimed": bool((chosen or {}).get("claimed")),
+        "tag": "Fallback" if fallback else "Priority",
+    }
+
+
+def read_command():
+    try:
+        with open(COMMAND_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+class CampaignWatcher:
+    def __init__(self, campaign, url, settings):
+        self.campaign = campaign
+        self.url = url
+        self.worker = StreamWorker(
+            url=url,
+            minutes_target=0,  # 0 = watch indefinitely
+            driver_path=os.environ.get("CHROMEDRIVER_PATH"),
+            hide_player=bool(settings.get("hide_player", True)),
+            mute=bool(settings.get("mute", True)),
+            mini_player=False,
+            force_160p=bool(settings.get("force_160p", True)),
+            offline_fresh_checks_to_switch=2,
+        )
+        self.worker.start()
+
+    def alive(self):
+        return self.worker.is_alive()
+
+    def stop(self):
+        try:
+            self.worker.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def shutdown(_signum, _frame):
+    global _running
+    _running = False
+
+
+def main():
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+
+    settings = load_settings()
+    load_runtime()
+    log("games:", ", ".join(settings.get("games") or []) or "(none)")
+    cleanup_chrome_profiles()
+    ensure_cookies()
+    last_clearance = 0.0
+    last_clearance_attempt = 0.0
+    if refresh_clearance("https://kick.com", settings):
+        last_clearance = time.time()
+        last_clearance_attempt = last_clearance
+    auth = auth_check()
+    RUNTIME["session_ok"] = auth
+    if auth is True:
+        log("Kick session_token: OK")
+        RUNTIME["account"] = fetch_account()
+        if RUNTIME["account"].get("username"):
+            log("Kick account:", RUNTIME["account"]["username"])
+    elif auth is False:
+        log("Kick session_token: REJECTED - import fresh cookies from the dashboard Settings tab")
+    else:
+        log("Kick session_token: not checked (missing or network error)")
+
+    campaigns = []
+    last_refresh = 0.0
+    records = {}      # campaign id -> CampaignWatcher
+    cooldowns = {}    # campaign id -> next retry timestamp
+    skipped = {}      # campaign id -> channel url skipped on manual switch
+    last_status = 0.0
+    last_progress = 0.0
+    refresh_seconds = max(5, int(settings.get("refresh_minutes", 30))) * 60
+    max_campaigns = max(1, int(settings.get("max_campaigns", 3)))
+    progress_interval = max(30, min(180, int(settings.get("heartbeat_seconds", 60))))
+    try:
+        settings_mtime = os.path.getmtime(SETTINGS_FILE)
+    except OSError:
+        settings_mtime = 0
+    auth_signature = auth_cookie_signature()
+
+    while _running:
+        now = time.time()
+
+        # Login cookie jar changed (dashboard import or logout): restart
+        # watchers so they load the new cookies, then refresh the session.
+        current_auth = auth_cookie_signature()
+        if current_auth != auth_signature:
+            previous_auth = auth_signature
+            auth_signature = current_auth
+            if previous_auth or current_auth:
+                if current_auth:
+                    log("login cookies changed; reloading session")
+                else:
+                    log("login cookies cleared; stopping watchers")
+                for watcher in records.values():
+                    watcher.stop()
+                records.clear()
+                skipped.clear()
+                RUNTIME["account"] = {}
+                RUNTIME["session_ok"] = None
+                RUNTIME["last_error"] = None
+                last_refresh = 0.0
+                last_progress = 0.0
+
+        if now - last_clearance > 1800 or (
+            not last_clearance and now - last_clearance_attempt >= 30
+        ):
+            last_clearance_attempt = now
+            if refresh_clearance("https://kick.com", settings):
+                last_clearance = time.time()
+
+        # Settings are hot-reloaded: the web UI writes settings.json and the
+        # running miner picks up new games / limits within one loop tick.
+        try:
+            current_mtime = os.path.getmtime(SETTINGS_FILE)
+        except OSError:
+            current_mtime = 0
+        if current_mtime != settings_mtime:
+            settings_mtime = current_mtime
+            settings = load_settings()
+            refresh_seconds = max(5, int(settings.get("refresh_minutes", 30))) * 60
+            max_campaigns = max(1, int(settings.get("max_campaigns", 3)))
+            progress_interval = max(30, min(180, int(settings.get("heartbeat_seconds", 60))))
+            log(
+                "settings reloaded; games:",
+                ", ".join(settings.get("games") or []) or "(none)",
+                "| max campaigns:",
+                max_campaigns,
+            )
+
+        # UI action queue (force refresh / manual channel switch).
+        command = read_command()
+        if command and command.get("id"):
+            try:
+                os.remove(COMMAND_FILE)
+            except OSError:
+                pass
+            action = command.get("action")
+            if action == "refresh":
+                last_refresh = 0.0
+                last_progress = 0.0
+                log("manual refresh requested")
+            elif action == "switch_channel":
+                for cid, watcher in list(records.items()):
+                    skipped[cid] = watcher.url
+                    records.pop(cid, None)
+                    cooldowns[cid] = 0
+                    log("manual channel switch:", watcher.campaign.get("name"))
+                    watcher.stop()
+                    break
+
+        if now - last_refresh >= refresh_seconds or not campaigns:
+            log("refreshing drop campaigns...")
+            try:
+                result = fetch_drop_campaigns()
+                campaigns = result.get("campaigns", [])
+                attach_campaign_metadata(campaigns)
+                if result.get("driver"):
+                    try:
+                        result["driver"].quit()
+                    except Exception:  # noqa: BLE001
+                        pass
+                log("active campaigns seen:", len(campaigns))
+                write_campaigns(campaigns)
+                active_ids = {
+                    campaign.get("id")
+                    for campaign in campaigns
+                    if campaign.get("status") == "active" and not is_campaign_expired(campaign)
+                }
+                known_ids = RUNTIME.get("known_campaign_ids")
+                if known_ids is None:
+                    RUNTIME["known_campaign_ids"] = active_ids
+                else:
+                    new_campaigns = [
+                        campaign
+                        for campaign in campaigns
+                        if campaign.get("id") in active_ids - known_ids
+                    ]
+                    if new_campaigns:
+                        names = [c.get("name") or "campaign" for c in new_campaigns[:8]]
+                        maybe_notify(
+                            settings,
+                            "notify_on_new_campaign",
+                            "New Kick drop campaign discovered",
+                            "\n".join(f"- {name}" for name in names),
+                            0x38BDF8,
+                        )
+                    RUNTIME["known_campaign_ids"] = known_ids | active_ids
+            except Exception as exc:  # noqa: BLE001
+                log("campaign refresh failed:", exc)
+            last_refresh = now
+
+        paused_until = settings.get("paused_until") or 0
+        try:
+            paused_until = float(paused_until)
+        except (TypeError, ValueError):
+            paused_until = 0
+        paused = paused_until == -1 or paused_until > now
+        RUNTIME["paused"] = paused
+
+        games = settings.get("games") or []
+        disabled = {normalize(name) for name in (settings.get("disabled_games") or [])}
+        ignored = {str(cid) for cid in (settings.get("ignored_campaigns") or [])}
+        priority = [str(cid) for cid in (settings.get("campaign_priority") or [])]
+        priority_index = {cid: idx for idx, cid in enumerate(priority)}
+        active_campaigns = [
+            campaign
+            for campaign in campaigns
+            if campaign.get("status") == "active"
+            and not is_campaign_expired(campaign)
+            and str(campaign.get("id")) not in ignored
+        ]
+        selected = []
+        if not paused:
+            for game in games:
+                if normalize(game) in disabled:
+                    continue
+                for campaign in active_campaigns:
+                    if campaign not in selected and game_matches(campaign, [game]):
+                        selected.append(campaign)
+            selected.sort(key=lambda campaign: priority_index.get(str(campaign.get("id")), len(priority_index)))
+            selected = selected[:max_campaigns]
+
+        # No campaign matches the selected games: watch any active campaign to
+        # earn daily/weekly/reward-case watch time. Idle once those cases are done.
+        wanted = selected
+        RUNTIME["idle_reason"] = ""
+        if paused:
+            RUNTIME["idle_reason"] = "Miner paused."
+        elif not wanted:
+            fallback_enabled = bool(settings.get("fallback_games", True))
+            if fallback_enabled and any_reward_needs_watch(RUNTIME.get("rewards") or []):
+                fallback = pick_fallback_campaign(active_campaigns, cooldowns, now)
+                if fallback:
+                    wanted = [dict(fallback, _fallback=True)]
+                    RUNTIME["idle_reason"] = ""
+                else:
+                    RUNTIME["idle_reason"] = "Waiting for a live campaign or reward case."
+            elif RUNTIME.get("rewards"):
+                RUNTIME["idle_reason"] = "Reward cases complete - idling until next campaign or reward resets."
+            else:
+                RUNTIME["idle_reason"] = "No active campaign matches selected games - waiting for next campaign or reward."
+        wanted_ids = {campaign.get("id") for campaign in wanted}
+
+        progress_by_id = RUNTIME.get("progress_by_id") or {}
+        RUNTIME["queue"] = [
+            build_queue_item(campaign, progress_by_id.get(campaign.get("id")) or {}, bool(campaign.get("_fallback")))
+            for campaign in wanted
+        ]
+
+        # Stop watchers whose campaign ended or is no longer needed.
+        for campaign_id in list(records):
+            if campaign_id not in wanted_ids:
+                watcher = records.pop(campaign_id)
+                skipped.pop(campaign_id, None)
+                log("no longer needed, stopping:", watcher.campaign.get("name"), watcher.url)
+                watcher.stop()
+
+        # (Re)start watchers.
+        for campaign in wanted:
+            campaign_id = campaign.get("id")
+            watcher = records.get(campaign_id)
+            if watcher and watcher.alive():
+                continue
+            if watcher:
+                challenged = getattr(watcher.worker, "ended_because_challenge", False)
+                log("channel went offline, rotating:", campaign.get("name"))
+                records.pop(campaign_id, None)
+                if challenged and now - last_clearance > 60:
+                    if refresh_clearance(first_channel_url(campaign), settings):
+                        last_clearance = time.time()
+            elif now - last_clearance > 1800:
+                if refresh_clearance(first_channel_url(campaign), settings):
+                    last_clearance = time.time()
+
+            if cooldowns.get(campaign_id, 0) > now:
+                continue
+
+            already_watching = {record.url for record in records.values()}
+            url = pick_candidate(campaign, already_watching, skipped.get(campaign_id))
+            if not url and skipped.get(campaign_id):
+                skipped.pop(campaign_id, None)
+                url = pick_candidate(campaign, already_watching)
+            if not url:
+                log("no live channel right now:", campaign.get("name"))
+                cooldowns[campaign_id] = now + 120
+                continue
+            skipped.pop(campaign_id, None)
+
+            try:
+                records[campaign_id] = CampaignWatcher(campaign, url, settings)
+                if campaign.get("_fallback"):
+                    log("watching (fallback for rewards):", campaign.get("name"), "->", url)
+                else:
+                    log("watching:", campaign.get("name"), "->", url)
+            except Exception as exc:  # noqa: BLE001
+                log("failed to start", url, ":", exc)
+                cooldowns[campaign_id] = now + 120
+
+        # Keep the dashboard snapshot fresh even between progress checks, so
+        # pause/resume, queue changes and watcher rotation show up quickly.
+        write_status(
+            records,
+            RUNTIME.get("entries") or [],
+            RUNTIME.get("connections") or {"linked_accounts": [], "org_accounts": [], "campaigns": []},
+            settings,
+            error=RUNTIME.get("last_error"),
+        )
+
+        if now - last_status >= 60:
+            last_status = now
+            if records:
+                for watcher in records.values():
+                    log(
+                        "status:",
+                        watcher.campaign.get("name"),
+                        "|",
+                        watcher.url,
+                        "|",
+                        f"watched {watcher.worker.elapsed_seconds // 60}m{watcher.worker.elapsed_seconds % 60:02d}s",
+                        "|",
+                        "alive" if watcher.alive() else "stopped",
+                    )
+            else:
+                log("status: no workers running")
+
+        if now - last_progress >= progress_interval:
+            last_progress = now
+            check_progress(records, campaigns, settings)
+
+        time.sleep(15)
+
+    log("shutting down...")
+    for watcher in records.values():
+        watcher.stop()
+    time.sleep(2)
+    log("bye")
+
+
+if __name__ == "__main__":
+    main()

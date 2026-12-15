@@ -1,0 +1,25 @@
+# Never send runtime secrets or browser profiles into the Docker build context.
+.git
+.gitignore
+.env
+config/
+backups/
+logs/
+chrome-profile/
+tests/
+
+# Python caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Docs
+README.md
+CREDITS.md

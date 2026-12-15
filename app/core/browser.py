@@ -4,7 +4,10 @@ import os
 import re
 import shutil
 import subprocess
-import undetected_chromedriver as uc
+try:
+    import undetected_chromedriver as uc  # noqa: F401
+except Exception:  # pragma: no cover
+    uc = None
 from utils.helpers import cookie_file_for_domain, CHROME_DATA_DIR
 
 
@@ -191,32 +194,44 @@ def make_chrome_driver(
     driver_path=None,
     extension_path=None,
 ):
-    """Create and configure a Chrome driver instance"""
-    opts = uc.ChromeOptions()  # Use undetected-chromedriver options
+    """Create and configure a Chrome driver instance.
 
-    # Headless configuration (adapted for uc)
+    Patched for Linux/Docker: plain Selenium with the distro Chromium +
+    chromedriver, a per-instance profile directory, and the FlareSolverr
+    User-Agent (required so its cf_clearance cookie is accepted).
+    """
+    import tempfile
+    from selenium import webdriver
+    from selenium.webdriver.chrome.service import Service
+
+    opts = webdriver.ChromeOptions()
     if headless:
-        try:
-            opts.add_argument("--headless=new")
-        except Exception:
-            opts.add_argument("--headless")
-        opts.add_argument("--disable-gpu")
+        opts.add_argument("--headless=new")
     else:
         opts.add_argument(f"--window-size={visible_width},{visible_height}")
 
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
+    opts.add_argument("--disable-gpu")
     opts.add_argument("--disable-blink-features=AutomationControlled")
-    # Remove redundant experimental options to avoid parsing error
-    # (undetected-chromedriver already handles this natively)
+    opts.add_argument("--autoplay-policy=no-user-gesture-required")
     opts.add_argument("--log-level=3")
     opts.add_argument("--silent")
 
-    user_data_dir = CHROME_DATA_DIR
-    os.makedirs(user_data_dir, exist_ok=True)
+    user_data_dir = tempfile.mkdtemp(prefix="chrome_", dir=CHROME_DATA_DIR)
     opts.add_argument(f"--user-data-dir={user_data_dir}")
 
-    # Extension loading (compatible with uc)
+    # UA must match the browser that solved the Cloudflare challenge.
+    ua_file = os.path.join(os.environ.get("KICK_DATA_DIR", "/config"), "user_agent.txt")
+    try:
+        if os.path.exists(ua_file):
+            with open(ua_file, "r", encoding="utf-8") as fh:
+                ua = fh.read().strip()
+            if ua:
+                opts.add_argument(f"--user-agent={ua}")
+    except Exception:
+        pass
+
     if extension_path:
         try:
             if extension_path.lower().endswith(".crx"):
@@ -226,17 +241,12 @@ def make_chrome_driver(
         except Exception:
             pass
 
-    chrome_major, chrome_executable = _detect_chrome()
-    driver_kwargs = {
-        "options": opts,
-        "version_main": chrome_major,
-    }
-    if chrome_executable:
-        driver_kwargs["browser_executable_path"] = chrome_executable
-    if driver_path and os.path.isfile(driver_path):
-        driver_kwargs["driver_executable_path"] = driver_path
+    chrome_executable = os.environ.get("CHROME_BIN")
+    if chrome_executable and os.path.exists(chrome_executable):
+        opts.binary_location = chrome_executable
 
-    driver = uc.Chrome(**driver_kwargs)
+    driver_executable = driver_path or os.environ.get("CHROMEDRIVER_PATH") or "chromedriver"
+    service = Service(executable_path=driver_executable)
+    driver = webdriver.Chrome(service=service, options=opts)
 
     return driver
-

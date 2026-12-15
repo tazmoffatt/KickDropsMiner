@@ -1,0 +1,75 @@
+import importlib.util
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import types
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+# Stub upstream modules pulled in by runner.py.
+core = types.ModuleType("core")
+api = types.ModuleType("core.api")
+api.fetch_drop_campaigns = lambda: {"campaigns": []}
+api.is_campaign_expired = lambda c: False
+api.kick_live_status_by_api = lambda url: True
+worker = types.ModuleType("core.worker")
+
+
+class StreamWorker:
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def is_alive(self):
+        return True
+
+
+worker.StreamWorker = StreamWorker
+sys.modules["core"] = core
+sys.modules["core.api"] = api
+sys.modules["core.worker"] = worker
+
+tmp = tempfile.mkdtemp()
+os.environ["KICK_DATA_DIR"] = tmp
+os.environ["FLARESOLVERR_URL"] = "http://fs.test:8191/v1/"
+spec = importlib.util.spec_from_file_location("kdm_runner", str(ROOT / "runner.py"))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+assert runner.FS_URL == "http://fs.test:8191/v1", runner.FS_URL
+
+now = time.time()
+campaigns = [
+    {"id": "a", "name": "Alpha", "status": "active", "connect_url": "https://x", "category_id": 1},
+    {"id": "b", "name": "Beta", "status": "active", "connect_url": "", "category_id": 2},
+    {"id": "c", "name": "Gamma", "status": "ended", "connect_url": "", "category_id": 3},
+]
+assert runner.reward_needs_watch({"status": "in_progress", "progress": 6, "threshold": 60}) is True
+assert runner.reward_needs_watch({"status": "in_progress", "progress": 60, "threshold": 60}) is False
+assert runner.reward_needs_watch({"status": "claimable", "progress": 60, "threshold": 60}) is False
+assert runner.reward_needs_watch({"status": "claimed", "progress": 60, "threshold": 60}) is False
+assert runner.any_reward_needs_watch([{"status": "claimed", "threshold": 60}]) is False
+assert runner.any_reward_needs_watch([{"status": "in_progress", "progress": 1, "threshold": 60}]) is True
+pick = runner.pick_fallback_campaign(campaigns, {}, now)
+assert pick["id"] == "b", pick
+assert runner.pick_fallback_campaign(campaigns, {"b": now + 120}, now)["id"] == "a"
+assert runner.pick_fallback_campaign(campaigns, {"a": now + 120, "b": now + 120}, now) is None
+
+# Cookie signature changes when login cookies change, not for clearance cookies.
+assert runner.auth_cookie_signature() == ""
+cookie_dir = pathlib.Path(tmp) / "cookies"
+cookie_dir.mkdir()
+cookie_file = cookie_dir / "kick.com.json"
+cookie_file.write_text('[{"name":"cf_clearance","value":"a"}]', encoding="utf-8")
+assert runner.auth_cookie_signature() == ""
+cookie_file.write_text('[{"name":"session_token","value":"one"}]', encoding="utf-8")
+sig1 = runner.auth_cookie_signature()
+assert sig1
+cookie_file.write_text('[{"name":"session_token","value":"one"},{"name":"kick_session","value":"two"}]', encoding="utf-8")
+sig2 = runner.auth_cookie_signature()
+assert sig2 and sig2 != sig1
+print("fallback, reward-idle, env and cookie-signature helpers OK")
