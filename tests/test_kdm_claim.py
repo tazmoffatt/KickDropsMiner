@@ -213,3 +213,131 @@ runner.claim_reward = lambda cid, rid: (claimed_calls.append((cid, rid)) or (Tru
 runner.check_progress({"camp1": FakeWatcher()}, [], {"auto_claim": False})
 assert claimed_calls == []
 print("auto_claim off OK")
+
+# Kick sends per-reward progress as a 0..1 fraction and total minutes in
+# progress_units; auto-claim must use the campaign minutes.
+assert runner.reward_progress_units({"progress_units": 130}, {"progress": 1, "required_units": 120}) == 120
+assert runner.reward_progress_units({"progress_units": 130}, {"progress": 0.5, "required_units": 240}) == 130
+assert runner.reward_progress_units({}, {"progress": 0.5, "required_units": 60}) == 30
+assert runner.reward_progress_units({}, {"progress": 120, "required_units": 120}) == 120
+assert runner.format_progress_units(130.0) == "130"
+assert runner.format_progress_units(0.9388889) == "0.9"
+assert runner.reward_image_url("drops/reward-image/a.png") == "https://ext.cdn.kick.com/drops/reward-image/a.png"
+assert runner.reward_image_url("https://evil.test/a.png") == ""
+
+claimed_calls.clear()
+runner.RUNTIME["claims"] = []
+runner.RUNTIME["claim_attempts"] = {}
+runner.RUNTIME["connection_alerts"] = {}
+runner.fetch_progress = lambda: (
+    True,
+    [
+        {
+            "id": "camp1",
+            "name": "Fraction Campaign",
+            "progress_units": 130,
+            "user_app_connected": True,
+            "rewards": [
+                {"id": "f1", "name": "Fraction Ready", "progress": 1, "required_units": 120, "claimed": False},
+                {"id": "f2", "name": "Fraction Locked", "progress": 0.5, "required_units": 240, "claimed": False},
+            ],
+        }
+    ],
+)
+runner.claim_reward = lambda cid, rid: (claimed_calls.append((cid, rid)) or (True, {"data": {"ok": True}}))
+runner.fetch_reward_challenges = lambda: []
+runner.check_progress({"camp1": FakeWatcher()}, [], {"auto_claim": True})
+status = json.load(open(os.path.join(tmp, "status.json")))
+assert claimed_calls == [("camp1", "f1")], claimed_calls
+watching_rewards = status["watching"][0]["rewards"]
+assert watching_rewards[0]["claimed"] is True and watching_rewards[0]["progress"] == 120, watching_rewards
+assert watching_rewards[1]["claimed"] is False and watching_rewards[1]["progress"] == 130, watching_rewards
+assert watching_rewards[0]["icon"] == ""
+print("fraction progress auto-claim OK:", watching_rewards)
+
+# Connection alerts fire once when Kick reports the app is unlinked, then once on restore.
+notifications = []
+orig_notify_discord = runner.notify_discord
+runner.notify_discord = lambda url, title, desc, color=0x10B981: notifications.append((title, desc, color))
+runner.RUNTIME["claims"] = []
+runner.RUNTIME["claim_attempts"] = {}
+runner.RUNTIME["connection_alerts"] = {}
+runner.fetch_progress = lambda: (
+    True,
+    [
+        {
+            "id": "camp1",
+            "name": "Connect Campaign",
+            "progress_units": 0,
+            "user_app_connected": False,
+            "rewards": [{"id": "x1", "name": "Locked", "progress": 0, "required_units": 60, "claimed": False}],
+        }
+    ],
+)
+connect_campaign = {
+    "id": "camp1",
+    "name": "Connect Campaign",
+    "status": "active",
+    "connect_url": "https://connect.test/start",
+    "organization": "Facepunch Studios",
+    "organization_id": "org-1",
+}
+settings = {"auto_claim": True, "notify_on_disconnect": True, "discord_webhook": "https://discord.com/api/webhooks/x/y"}
+runner.check_progress({"camp1": FakeWatcher()}, [connect_campaign], settings)
+assert len(notifications) == 1 and notifications[0][0] == "Kick connection required", notifications
+assert "https://connect.test/start" in notifications[0][1], notifications
+runner.check_progress({"camp1": FakeWatcher()}, [connect_campaign], settings)
+assert len(notifications) == 1, notifications
+status = json.load(open(os.path.join(tmp, "status.json")))
+assert status["connections"]["campaigns"][0]["required"] is True, status["connections"]
+runner.fetch_progress = lambda: (
+    True,
+    [
+        {
+            "id": "camp1",
+            "name": "Connect Campaign",
+            "progress_units": 5,
+            "user_app_connected": True,
+            "rewards": [{"id": "x1", "name": "Locked", "progress": 0.08, "required_units": 60, "claimed": False}],
+        }
+    ],
+)
+runner.check_progress({"camp1": FakeWatcher()}, [connect_campaign], settings)
+assert len(notifications) == 2 and notifications[1][0] == "Kick connection restored", notifications
+print("connection alerts OK:", [n[0] for n in notifications])
+
+# Transient webhook network failures retry once, then succeed.
+import urllib.request
+
+runner.notify_discord = orig_notify_discord
+sleeps = []
+runner.time.sleep = lambda seconds: sleeps.append(seconds)
+attempts = {"n": 0}
+
+
+class FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return b"ok"
+
+
+def flaky_urlopen(request, timeout=0):
+    attempts["n"] += 1
+    if attempts["n"] == 1:
+        raise urllib.error.URLError("temporary")
+    return FakeResponse()
+
+
+orig_urlopen = urllib.request.urlopen
+urllib.request.urlopen = flaky_urlopen
+try:
+    runner.notify_discord("https://discord.com/api/webhooks/1/token", "Retry test", "body")
+finally:
+    urllib.request.urlopen = orig_urlopen
+assert attempts["n"] == 2 and sleeps == [2], (attempts, sleeps)
+print("webhook retry OK")

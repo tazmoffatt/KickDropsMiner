@@ -438,6 +438,66 @@ def fetch_progress():
     return status == 200, []
 
 
+def reward_progress_units(entry, reward):
+    """Return watch-time units earned toward a reward.
+
+    Kick sends campaign-level ``progress_units`` (watched minutes) plus a
+    per-reward ``progress`` fraction between 0 and 1. Older payloads put
+    units directly in ``progress``, so keep accepting that shape.
+    """
+    reward = reward if isinstance(reward, dict) else {}
+    entry = entry if isinstance(entry, dict) else {}
+    try:
+        required = float(reward.get("required_units") or 0)
+    except (TypeError, ValueError):
+        required = 0.0
+    try:
+        total = float(entry.get("progress_units") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    try:
+        raw = float(reward.get("progress") or 0)
+    except (TypeError, ValueError):
+        raw = 0.0
+    if total > 0:
+        return min(total, required) if required > 0 else total
+    if 0 < raw <= 1 and required > 1:
+        return min(raw * required, required)
+    return raw
+
+
+def format_progress_units(value):
+    """Compact watch-time progress label without noisy float tails."""
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return "0"
+    if abs(number - round(number)) < 0.05:
+        return str(int(round(number)))
+    return f"{number:.1f}"
+
+
+def reward_image_url(value):
+    """Resolve Kick's reward-image path to a safe HTTPS Kick CDN URL."""
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    if url.startswith("//"):
+        url = "https:" + url
+    elif url.startswith("/"):
+        url = "https://ext.cdn.kick.com" + url
+    elif not url.lower().startswith(("http://", "https://")):
+        url = "https://ext.cdn.kick.com/" + url.lstrip("/")
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (host == "kick.com" or host.endswith(".kick.com")):
+        return ""
+    return url
+
+
 def fetch_account():
     """Current Kick account id/username (never the email or cookies)."""
     status, payload = kick_json("https://kick.com/api/v1/user", timeout=15)
@@ -776,13 +836,19 @@ def notify_discord(webhook_url, title, description, color=0x10B981):
         headers={"Content-Type": "application/json", "User-Agent": UA},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            response.read()
-    except urllib.error.HTTPError as exc:
-        log("discord webhook failed: HTTP", exc.code)
-    except Exception as exc:  # noqa: BLE001
-        log("discord webhook failed:", type(exc).__name__)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                response.read()
+            return
+        except urllib.error.HTTPError as exc:
+            log("discord webhook failed: HTTP", exc.code)
+            return
+        except Exception as exc:  # noqa: BLE001
+            if attempt == 0:
+                time.sleep(2)
+                continue
+            log("discord webhook failed:", type(exc).__name__)
 
 
 def claim_reward(campaign_id, reward_id):
@@ -969,6 +1035,51 @@ def compute_connections(campaigns, entries, linked_accounts, org_accounts, faile
     }
 
 
+def notify_connection_changes(settings, connections):
+    """Alert once when a game account connection is required or restored."""
+    alerts = RUNTIME.setdefault("connection_alerts", {})
+    groups = (connections or {}).get("campaigns") or []
+    current = {}
+    for group in groups:
+        if not isinstance(group, dict) or not group.get("required"):
+            continue
+        key = str(group.get("organization_id") or group.get("connect_url") or group.get("organization") or "")
+        if key:
+            current[key] = group
+    for key, group in current.items():
+        if key in alerts:
+            continue
+        name = group.get("organization") or "Game account"
+        connect_url = group.get("connect_url") or ""
+        detail = group.get("detail") or ""
+        alerts[key] = {"organization": name, "connect_url": connect_url}
+        log("connection required:", name, "|", connect_url or "(no link)")
+        maybe_notify(
+            settings,
+            "notify_on_disconnect",
+            "Kick connection required",
+            f"**{name}** is not connected. Drops cannot be claimed until it is connected."
+            + (f"\nConnect: {connect_url}" if connect_url else "")
+            + (f"\n{detail}" if detail else ""),
+            0xEF4444,
+        )
+    for key in list(alerts):
+        if key in current:
+            continue
+        info = alerts.pop(key)
+        name = info.get("organization") if isinstance(info, dict) else ""
+        if not name:
+            continue
+        log("connection restored:", name)
+        maybe_notify(
+            settings,
+            "notify_on_disconnect",
+            "Kick connection restored",
+            f"**{name}** is connected again. Drop tracking and auto-claim can continue.",
+            0x10B981,
+        )
+
+
 def load_runtime():
     try:
         with open(STATUS_FILE, "r", encoding="utf-8") as fh:
@@ -992,9 +1103,10 @@ def write_status(records, entries, connections, settings, error=None):
                 {
                     "id": reward.get("id"),
                     "name": reward.get("name"),
-                    "progress": reward.get("progress", 0),
+                    "progress": reward_progress_units(entry, reward),
                     "required_units": reward.get("required_units", 0),
                     "claimed": bool(reward.get("claimed")),
+                    "icon": reward_image_url(reward.get("image_url")),
                 }
             )
         elapsed = getattr(watcher.worker, "elapsed_seconds", 0) or 0
@@ -1062,6 +1174,7 @@ def check_progress(records, campaigns, settings):
         RUNTIME["entries"] = []
         connections = compute_connections(campaigns, [], [], fetch_org_accounts(), RUNTIME.get("claims"))
         RUNTIME["connections"] = connections
+        notify_connection_changes(settings, connections)
         write_status(records, [], connections, settings, error=message)
         return
     if RUNTIME.get("last_error"):
@@ -1092,7 +1205,7 @@ def check_progress(records, campaigns, settings):
         parts = []
         for reward in entry.get("rewards", []):
             reward_name = reward.get("name")
-            progress = reward.get("progress", 0) or 0
+            progress = reward_progress_units(entry, reward)
             required = reward.get("required_units", 0) or 0
             if auto_claim and not reward.get("claimed") and required > 0 and progress >= required:
                 reward_id = reward.get("id")
@@ -1140,6 +1253,16 @@ def check_progress(records, campaigns, settings):
                         )
                         if connect_url:
                             log("connect required:", connect_url)
+                        if connect_url or "NOT_CONNECTED" in (detail or "").upper():
+                            alert_key = str(watcher.campaign.get("organization_id") or "") or connect_url
+                            if alert_key:
+                                RUNTIME.setdefault("connection_alerts", {}).setdefault(
+                                    alert_key,
+                                    {
+                                        "organization": watcher.campaign.get("organization") or name or "Game account",
+                                        "connect_url": connect_url,
+                                    },
+                                )
                         maybe_notify(
                             settings,
                             "notify_on_drop_claim",
@@ -1150,7 +1273,7 @@ def check_progress(records, campaigns, settings):
                             0xEF4444,
                         )
             parts.append(
-                f"{reward_name} {progress}/{reward.get('required_units', '?')}"
+                f"{reward_name} {format_progress_units(progress)}/{reward.get('required_units', '?')}"
                 + (" (claimed)" if reward.get("claimed") else "")
             )
         log("progress:", name, "|", "; ".join(parts) or "(no rewards)")
@@ -1158,6 +1281,7 @@ def check_progress(records, campaigns, settings):
     orgs = fetch_org_accounts()
     connections = compute_connections(campaigns, entries, linked, orgs, RUNTIME.get("claims"))
     RUNTIME["connections"] = connections
+    notify_connection_changes(settings, connections)
 
     reward_cases = fetch_reward_challenges()
     backfill_reward_claims(reward_cases)
@@ -1325,7 +1449,7 @@ def build_queue_item(campaign, entry, fallback=False):
         "name": campaign.get("name") or "",
         "game": campaign.get("game") or "",
         "reward": (chosen or {}).get("name") or "",
-        "progress": (chosen or {}).get("progress", 0) or 0,
+        "progress": reward_progress_units(entry, chosen or {}),
         "required": (chosen or {}).get("required_units", 0) or 0,
         "claimed": bool((chosen or {}).get("claimed")),
         "tag": "Fallback" if fallback else "Priority",

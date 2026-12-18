@@ -558,8 +558,55 @@
     return 'Event';
   }
 
+  function activeConnectionRequired(campaign) {
+    const groups = (status().connections || {}).campaigns || [];
+    const org = String(campaign.organization || '').toLowerCase();
+    const url = campaign.connect_url || '';
+    return groups.some((group) => group && group.required && (
+      (url && group.connect_url === url) ||
+      (org && String(group.organization || '').toLowerCase() === org)
+    ));
+  }
+
   function inventoryItems() {
-    return (status().claims || []).slice().reverse().map((claim, idx) => {
+    const claims = status().claims || [];
+    const claimedDropKeys = new Set();
+    claims.forEach((claim) => {
+      if (claim.kind === 'drop' && claim.status === 'claimed') {
+        claimedDropKeys.add(`${claim.campaign || ''}|${claim.reward || ''}`);
+      }
+    });
+    const items = [];
+    (status().watching || []).forEach((campaign, cIdx) => {
+      const rewards = campaign.rewards || [];
+      rewards.forEach((reward, rIdx) => {
+        const key = `${campaign.name || ''}|${reward.name || ''}`;
+        const claimed = Boolean(reward.claimed);
+        if (claimed && claimedDropKeys.has(key)) return;
+        const required = Number(reward.required_units) || 0;
+        const progress = Number(reward.progress) || 0;
+        const ready = required > 0 && progress >= required;
+        let sync = 'Watching';
+        if (claimed) sync = 'Synced';
+        else if (activeConnectionRequired(campaign)) sync = 'Connection Needed';
+        else if (ready) sync = 'Ready';
+        const progressLabel = required > 0 ? `${Math.floor(progress + 0.05)}/${required} min` : '';
+        items.push({
+          id: `active-${campaign.id || cIdx}-${reward.id || rIdx}`,
+          name: reward.name || 'Drop',
+          icon: reward.icon || '',
+          game: campaign.game || '',
+          type: 'Drop',
+          date: claimed ? '-' : (progressLabel || 'Watching'),
+          time: 0,
+          status: sync,
+          detail: claimed ? 'Claimed on Kick' : (progressLabel ? `Watch progress ${progressLabel}` : ''),
+          connectUrl: claimed ? '' : (campaign.connect_url || ''),
+          campaign: campaign.name || '',
+        });
+      });
+    });
+    claims.slice().reverse().forEach((claim, idx) => {
       const type = claimType(claim);
       const isReward = type !== 'Drop';
       let sync = 'Failed';
@@ -567,7 +614,7 @@
       else if (claim.connect_url) sync = 'Pending Sync';
       const name = claim.reward || claim.campaign || 'Reward';
       const game = claim.game || (isReward ? 'Kick Platform' : (claim.campaign || 'Kick'));
-      return {
+      items.push({
         id: `${claim.time || 0}-${idx}`,
         name,
         icon: claim.icon || '',
@@ -579,8 +626,9 @@
         detail: claim.detail || '',
         connectUrl: claim.connect_url || '',
         campaign: claim.campaign || '',
-      };
+      });
     });
+    return items;
   }
 
   function filteredInventory() {
@@ -597,7 +645,7 @@
     const total = all.filter((i) => i.status === 'Synced' || i.status === 'Claimed').length;
     const weekCutoff = Date.now() / 1000 - 7 * 24 * 3600;
     const week = all.filter((i) => (i.status === 'Synced' || i.status === 'Claimed') && i.time >= weekCutoff).length;
-    const pending = all.filter((i) => i.status === 'Pending Sync' || i.status === 'Failed').length;
+    const pending = all.filter((i) => i.status === 'Pending Sync' || i.status === 'Failed' || i.status === 'Connection Needed').length;
     const setText = (id, value) => { const el = $(id); if (el) el.textContent = value; };
     setText('statTotalClaimed', total);
     setText('statWeeklyClaimed', week);
@@ -608,7 +656,7 @@
     const items = filteredInventory();
     if (!tbody) return;
     if (!items.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-xs text-kick-dim">No claimed items match your filter. Claimed drops and reward cases will appear here.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="5" class="py-8 text-center text-xs text-kick-dim">No drops or claimed items match your filter.</td></tr>';
       return;
     }
     tbody.innerHTML = items.map((item) => {
@@ -618,9 +666,10 @@
         item.type === 'Event' ? 'bg-[#291E0B] text-kick-amber border-[#593F12]' :
         'bg-kick-bg text-kick-muted border-kick-border';
       const statusClass =
-        item.status === 'Synced' ? 'text-kick-green' :
+        item.status === 'Synced' || item.status === 'Ready' ? 'text-kick-green' :
         item.status === 'Claimed' ? 'text-kick-text' :
-        item.status === 'Failed' ? 'text-kick-red' :
+        item.status === 'Failed' || item.status === 'Connection Needed' ? 'text-kick-red' :
+        item.status === 'Watching' ? 'text-kick-muted' :
         'text-kick-amber';
       const statusTitle = item.detail ? ` title="${esc(item.detail)}"` : '';
       const nameExtra = item.connectUrl ? ` <a href="${esc(item.connectUrl)}" target="_blank" rel="noopener" class="text-kick-amber underline text-[11px]">Connect</a>` : '';
