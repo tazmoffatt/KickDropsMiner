@@ -257,9 +257,20 @@ assert watching_rewards[0]["icon"] == ""
 assert isinstance(watching_rewards[0]["claimed_at"], int) and watching_rewards[0]["claimed_at"] > 0, watching_rewards
 assert watching_rewards[1]["claimed_at"] is None, watching_rewards
 assert "f1" in status["drop_claimed_at"], status["drop_claimed_at"]
+drop_records = {d["id"]: d for d in status["drop_inventory"]}
+assert drop_records["f1"]["claimed"] is True and drop_records["f1"]["status"] == "claimed", drop_records
+assert drop_records["f1"]["claimed_at"] == watching_rewards[0]["claimed_at"], drop_records
+assert drop_records["f2"]["claimed"] is False and drop_records["f2"]["progress"] == 130, drop_records
 runner.RUNTIME["drop_claimed_at"] = {}
+runner.RUNTIME["drop_inventory"] = {}
 runner.load_runtime()
 assert "f1" in runner.RUNTIME["drop_claimed_at"], runner.RUNTIME["drop_claimed_at"]
+assert "f1" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+runner.record_drop_inventory(
+    [{"id": "old", "name": "Old Campaign", "status": "expired", "rewards": [{"id": "o1", "name": "Old Drop", "claimed": True}]}],
+    100,
+)
+assert "o1" not in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
 print("fraction progress auto-claim OK:", watching_rewards)
 
 # Connection alerts fire once when Kick reports the app is unlinked, then once on restore.

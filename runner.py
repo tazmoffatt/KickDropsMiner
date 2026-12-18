@@ -1095,6 +1095,57 @@ def note_drop_claimed(reward, now):
     claimed_at[key] = int(parsed if parsed else now)
 
 
+DROP_INVENTORY_LIMIT = 300
+
+
+def record_drop_inventory(entries, now):
+    """Keep a durable drop list so claimed items survive campaign changes."""
+    inventory = RUNTIME.setdefault("drop_inventory", {})
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("status") or "").lower() == "expired":
+            continue
+        category = entry.get("category") if isinstance(entry.get("category"), dict) else {}
+        organization = entry.get("organization") if isinstance(entry.get("organization"), dict) else {}
+        for reward in entry.get("rewards") or []:
+            if not isinstance(reward, dict) or not reward.get("id"):
+                continue
+            note_drop_claimed(reward, now)
+            reward_id = str(reward.get("id"))
+            required = int(reward.get("required_units") or 0)
+            progress = reward_progress_units(entry, reward)
+            claimed = bool(reward.get("claimed"))
+            if claimed:
+                status = "claimed"
+            elif required > 0 and progress >= required:
+                status = "ready"
+            else:
+                status = "watching"
+            inventory[reward_id] = {
+                "id": reward_id,
+                "name": reward.get("name") or "Drop",
+                "campaign_id": entry.get("id") or "",
+                "campaign": entry.get("name") or "",
+                "game": category.get("name") or "",
+                "organization": organization.get("name") or "",
+                "connect_url": entry.get("connect_url") or "",
+                "icon": reward_image_url(reward.get("image_url")),
+                "progress": progress,
+                "required_units": required,
+                "claimed": claimed,
+                "claimed_at": (RUNTIME.get("drop_claimed_at") or {}).get(reward_id),
+                "status": status,
+                "updated": int(now),
+            }
+    if len(inventory) > DROP_INVENTORY_LIMIT:
+        keep = sorted(
+            inventory.items(),
+            key=lambda item: item[1].get("updated") or 0,
+        )[-DROP_INVENTORY_LIMIT:]
+        RUNTIME["drop_inventory"] = dict(keep)
+
+
 def load_runtime():
     try:
         with open(STATUS_FILE, "r", encoding="utf-8") as fh:
@@ -1108,6 +1159,17 @@ def load_runtime():
                 str(key): int(value)
                 for key, value in claimed_at.items()
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+            }
+        inventory = data.get("drop_inventory")
+        if isinstance(inventory, dict):
+            RUNTIME["drop_inventory"] = {
+                str(key): value for key, value in inventory.items() if isinstance(value, dict)
+            }
+        elif isinstance(inventory, list):
+            RUNTIME["drop_inventory"] = {
+                str(value.get("id")): value
+                for value in inventory
+                if isinstance(value, dict) and value.get("id")
             }
     except (OSError, ValueError):
         pass
@@ -1169,6 +1231,11 @@ def write_status(records, entries, connections, settings, error=None):
         "streak": RUNTIME.get("streak", {}),
         "claims": RUNTIME["claims"][-CLAIMS_LIMIT:],
         "drop_claimed_at": dict(RUNTIME.get("drop_claimed_at") or {}),
+        "drop_inventory": sorted(
+            (RUNTIME.get("drop_inventory") or {}).values(),
+            key=lambda item: (item.get("claimed_at") or 0, item.get("updated") or 0),
+            reverse=True,
+        )[:DROP_INVENTORY_LIMIT],
         "connections": connections,
     }
     tmp = STATUS_FILE + ".tmp"
@@ -1304,6 +1371,7 @@ def check_progress(records, campaigns, settings):
                 + (" (claimed)" if reward.get("claimed") else "")
             )
         log("progress:", name, "|", "; ".join(parts) or "(no rewards)")
+    record_drop_inventory(entries, now)
     linked = fetch_linked_accounts()
     orgs = fetch_org_accounts()
     connections = compute_connections(campaigns, entries, linked, orgs, RUNTIME.get("claims"))

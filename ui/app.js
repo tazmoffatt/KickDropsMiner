@@ -577,33 +577,57 @@
       }
     });
     const items = [];
-    (status().watching || []).forEach((campaign, cIdx) => {
-      const rewards = campaign.rewards || [];
-      rewards.forEach((reward, rIdx) => {
-        const key = `${campaign.name || ''}|${reward.name || ''}`;
-        const claimed = Boolean(reward.claimed);
-        if (claimed && claimedDropKeys.has(key)) return;
-        const required = Number(reward.required_units) || 0;
-        const progress = Number(reward.progress) || 0;
-        const ready = required > 0 && progress >= required;
-        let sync = 'Watching';
-        if (claimed) sync = 'Claimed';
-        else if (activeConnectionRequired(campaign)) sync = 'Connection Needed';
-        else if (ready) sync = 'Ready';
-        const progressLabel = required > 0 ? `${Math.floor(progress + 0.05)}/${required} min` : '';
-        items.push({
-          id: `active-${campaign.id || cIdx}-${reward.id || rIdx}`,
-          name: reward.name || 'Drop',
-          icon: reward.icon || '',
-          game: campaign.game || '',
-          type: 'Drop',
-          date: claimed ? (reward.claimed_at ? fmtDate(reward.claimed_at) : '-') : (progressLabel || 'Watching'),
-          time: 0,
-          status: sync,
-          detail: claimed ? 'Claimed on Kick' : (progressLabel ? `Watch progress ${progressLabel}` : ''),
-          connectUrl: claimed ? '' : (campaign.connect_url || ''),
-          campaign: campaign.name || '',
+    const drops = new Map();
+    (status().drop_inventory || []).forEach((drop) => {
+      if (drop && drop.id) drops.set(String(drop.id), { ...drop });
+    });
+    (status().watching || []).forEach((campaign) => {
+      (campaign.rewards || []).forEach((reward) => {
+        if (!reward || !reward.id) return;
+        const key = String(reward.id);
+        const prev = drops.get(key) || {};
+        drops.set(key, {
+          ...prev,
+          id: key,
+          name: reward.name || prev.name || 'Drop',
+          icon: reward.icon || prev.icon || '',
+          game: campaign.game || prev.game || '',
+          campaign: campaign.name || prev.campaign || '',
+          campaign_id: campaign.id || prev.campaign_id || '',
+          organization: campaign.organization || prev.organization || '',
+          connect_url: campaign.connect_url || prev.connect_url || '',
+          progress: Number(reward.progress) || 0,
+          required_units: Number(reward.required_units) || 0,
+          claimed: Boolean(reward.claimed),
+          claimed_at: reward.claimed_at || prev.claimed_at || null,
+          updated: Math.floor(Date.now() / 1000),
         });
+      });
+    });
+    drops.forEach((drop, id) => {
+      const key = `${drop.campaign || ''}|${drop.name || ''}`;
+      if (drop.claimed && claimedDropKeys.has(key)) return;
+      const required = Number(drop.required_units) || 0;
+      const progress = Number(drop.progress) || 0;
+      const ready = required > 0 && progress >= required;
+      let sync = 'Watching';
+      if (drop.claimed) sync = 'Claimed';
+      else if (activeConnectionRequired(drop)) sync = 'Connection Needed';
+      else if (ready) sync = 'Ready';
+      const progressLabel = required > 0 ? `${Math.floor(progress + 0.05)}/${required} min` : '';
+      const claimedAt = Number(drop.claimed_at) || 0;
+      items.push({
+        id: `drop-${id}`,
+        name: drop.name || 'Drop',
+        icon: drop.icon || '',
+        game: drop.game || '',
+        type: 'Drop',
+        date: drop.claimed ? (claimedAt ? fmtDate(claimedAt) : '-') : (progressLabel || 'Watching'),
+        time: drop.claimed ? claimedAt : (Number(drop.updated) || 0),
+        status: sync,
+        detail: drop.claimed ? 'Claimed on Kick' : (progressLabel ? `Watch progress ${progressLabel}` : ''),
+        connectUrl: drop.claimed ? '' : (drop.connect_url || ''),
+        campaign: drop.campaign || '',
       });
     });
     claims.slice().reverse().forEach((claim, idx) => {
@@ -628,6 +652,7 @@
         campaign: claim.campaign || '',
       });
     });
+    items.sort((a, b) => (b.time || 0) - (a.time || 0));
     return items;
   }
 
