@@ -587,7 +587,7 @@
         const progress = Number(reward.progress) || 0;
         const ready = required > 0 && progress >= required;
         let sync = 'Watching';
-        if (claimed) sync = 'Synced';
+        if (claimed) sync = 'Claimed';
         else if (activeConnectionRequired(campaign)) sync = 'Connection Needed';
         else if (ready) sync = 'Ready';
         const progressLabel = required > 0 ? `${Math.floor(progress + 0.05)}/${required} min` : '';
@@ -610,7 +610,7 @@
       const type = claimType(claim);
       const isReward = type !== 'Drop';
       let sync = 'Failed';
-      if (claim.status === 'claimed') sync = isReward ? 'Claimed' : 'Synced';
+      if (claim.status === 'claimed') sync = 'Claimed';
       else if (claim.connect_url) sync = 'Pending Sync';
       const name = claim.reward || claim.campaign || 'Reward';
       const game = claim.game || (isReward ? 'Kick Platform' : (claim.campaign || 'Kick'));
