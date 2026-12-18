@@ -1589,6 +1589,7 @@ class CampaignWatcher:
             mini_player=False,
             force_160p=bool(settings.get("force_160p", True)),
             offline_fresh_checks_to_switch=2,
+            required_category_id=campaign.get("category_id"),
         )
         self.worker.start()
 

@@ -59,6 +59,27 @@ assert pick["id"] == "b", pick
 assert runner.pick_fallback_campaign(campaigns, {"b": now + 120}, now)["id"] == "a"
 assert runner.pick_fallback_campaign(campaigns, {"a": now + 120, "b": now + 120}, now) is None
 
+# Watchers must verify the streamer stays in the campaign category.
+captured_worker = {}
+orig_worker = runner.StreamWorker
+
+
+class CaptureWorker:
+    def __init__(self, **kwargs):
+        captured_worker.update(kwargs)
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+runner.StreamWorker = CaptureWorker
+runner.CampaignWatcher({"id": "a", "name": "Alpha", "category_id": 13155}, "https://kick.com/test", {})
+runner.StreamWorker = orig_worker
+assert captured_worker.get("required_category_id") == 13155, captured_worker
+
 # Connections: unknown link state is not shown as missing; failures confirm it.
 rotk = {
     "id": "rotk",
