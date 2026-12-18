@@ -10,6 +10,7 @@ Endpoints:
   GET  /app.js            dashboard client logic
   GET  /api/state         {settings, active, updated, status}
   GET  /api/version       {version, latest, update_available, release_url, github_url}
+  GET  /api/logs?lines=N  recent runner log lines for the console
   POST /api/settings      settings fields (games, limits, toggles, webhook, alerts)
   POST /api/pause         {until: unix_ts | -1}
   POST /api/resume        clear pause
@@ -40,6 +41,7 @@ DATA_DIR = os.environ.get("KICK_DATA_DIR", "/config")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 CAMPAIGNS_FILE = os.path.join(DATA_DIR, "campaigns.json")
 STATUS_FILE = os.path.join(DATA_DIR, "status.json")
+LOG_FILE = os.path.join(DATA_DIR, "runner.log")
 COMMAND_FILE = os.path.join(DATA_DIR, "command.json")
 COOKIE_FILE = os.path.join(DATA_DIR, "cookies", "kick.com.json")
 DASHBOARD_FILE = os.path.join(BASE_DIR, "dashboard.html")
@@ -113,6 +115,19 @@ def read_status():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_logs(limit=200):
+    """Tail of the runner log for the dashboard console."""
+    try:
+        limit = max(10, min(int(limit), 500))
+    except (TypeError, ValueError):
+        limit = 200
+    try:
+        with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as fh:
+            return [line.rstrip("\r\n") for line in fh.readlines()[-limit:]]
+    except OSError:
+        return []
 
 
 def clean_games(raw):
@@ -610,6 +625,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/version":
             self._send(200, json.dumps(version_info()))
+            return
+        if path == "/api/logs":
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            lines = read_logs((query.get("lines") or ["200"])[0])
+            self._send(200, json.dumps({"lines": lines}))
             return
         self._send(404, json.dumps({"error": "not found"}))
 

@@ -1242,6 +1242,45 @@
     finally { btn.disabled = false; }
   });
 
+  // -------------------- LIVE CONSOLE --------------------
+  const consolePanel = $('consolePanel');
+  const consoleOutput = $('consoleOutput');
+  const consoleStatus = $('consoleStatus');
+  let consoleTimer = null;
+
+  async function loadConsole() {
+    if (!consoleOutput) return;
+    try {
+      const res = await fetch('/api/logs?lines=200', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      const lines = data.lines || [];
+      const atBottom = consoleOutput.scrollTop + consoleOutput.clientHeight >= consoleOutput.scrollHeight - 24;
+      consoleOutput.textContent = lines.length ? lines.join('\n') : 'No activity yet.';
+      if (atBottom) consoleOutput.scrollTop = consoleOutput.scrollHeight;
+      if (consoleStatus) consoleStatus.textContent = `${lines.length} lines`;
+    } catch (err) {
+      if (consoleStatus) consoleStatus.textContent = 'unavailable';
+    }
+  }
+
+  function startConsole() {
+    if (consoleTimer || !consolePanel || !consolePanel.open) return;
+    loadConsole();
+    consoleTimer = setInterval(loadConsole, 5000);
+  }
+
+  function stopConsole() {
+    if (consoleTimer) clearInterval(consoleTimer);
+    consoleTimer = null;
+    if (consoleStatus) consoleStatus.textContent = 'collapsed';
+  }
+
+  if (consolePanel) {
+    consolePanel.addEventListener('toggle', () => (consolePanel.open ? startConsole() : stopConsole()));
+    if (consolePanel.open) startConsole();
+  }
+
   // -------------------- STATE LOAD / RENDER --------------------
   function renderAll(forceSettings) {
     renderHeader();

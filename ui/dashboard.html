@@ -389,6 +389,18 @@
           <!-- Rendered dynamically via JS -->
         </div>
       </div>
+
+      <!-- Collapsible Live Console -->
+      <details id="consolePanel" class="bg-kick-card border border-kick-border rounded-lg overflow-hidden">
+        <summary class="px-5 py-3 cursor-pointer select-none flex items-center justify-between gap-3 hover:bg-kick-hover transition-colors">
+          <span class="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-kick-muted">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            Activity Console
+          </span>
+          <span id="consoleStatus" class="text-[11px] font-mono text-kick-dim">collapsed</span>
+        </summary>
+        <pre id="consoleOutput" class="max-h-80 overflow-auto bg-kick-bg border-t border-kick-border px-4 py-3 text-[11px] leading-5 font-mono text-kick-muted whitespace-pre-wrap">Open to monitor miner activity.</pre>
+      </details>
     </section>
 
     <!-- ============================================================ -->

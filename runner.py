@@ -35,6 +35,9 @@ DATA_DIR = os.environ.get("KICK_DATA_DIR", "/config")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 CAMPAIGNS_FILE = os.path.join(DATA_DIR, "campaigns.json")
 STATUS_FILE = os.path.join(DATA_DIR, "status.json")
+LOG_FILE = os.path.join(DATA_DIR, "runner.log")
+LOG_MAX_LINES = 600
+LOG_MAX_BYTES = 262144
 PROGRESS_SECONDS = max(30, int(os.environ.get("PROGRESS_SECONDS", "120")))
 TOKEN_FILE = os.path.join(DATA_DIR, "session_token")
 COOKIE_FILE = os.path.join(DATA_DIR, "cookies", "kick.com.json")
@@ -97,7 +100,20 @@ RUNTIME = {
 
 
 def log(*args):
-    print(time.strftime("[%H:%M:%S]"), *args, flush=True)
+    line = f"{time.strftime('[%H:%M:%S]')} " + " ".join(str(arg) for arg in args)
+    print(line, flush=True)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+        if os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+            with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as fh:
+                tail = fh.readlines()[-LOG_MAX_LINES:]
+            tmp = LOG_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.writelines(tail)
+            os.replace(tmp, LOG_FILE)
+    except OSError:
+        pass
 
 
 def write_private_json(path, payload):

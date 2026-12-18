@@ -110,7 +110,7 @@ In **Settings**, paste a Discord webhook URL (`https://discord.com/api/webhooks/
 
 | Tab | What it shows and does |
 |---|---|
-| **Progress** | The Now Watching card with campaign, channel, fallback/priority badge, live/idle/paused state, and elapsed watch time. Also has Switch Channel and Force Refresh buttons, reward-case progress with reset countdowns, and the drops queue with reorder and ignore controls. |
+| **Progress** | The Now Watching card with campaign, channel, fallback/priority badge, live/idle/paused state, and elapsed watch time. Also has Switch Channel and Force Refresh buttons, reward-case progress with reset countdowns, the drops queue with reorder and ignore controls, and a collapsible Activity Console for recent miner logs. |
 | **Inventory** | Active campaign drops with watch progress, claimed drops, and reward-case history. Includes type filters, search, and CSV export. |
 | **Games** | Your priority list with enable/disable, reorder, remove, and add options for active campaign games or custom game names. |
 | **Settings** | Watcher slots, heartbeat interval, auto-claim toggles, fallback watching, Discord webhook and test button, alert triggers, linked accounts and connections, Kick session status, **Import Cookies**, re-authenticate link, and Disconnect/Logout. |
