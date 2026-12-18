@@ -80,6 +80,31 @@ runner.CampaignWatcher({"id": "a", "name": "Alpha", "category_id": 13155}, "http
 runner.StreamWorker = orig_worker
 assert captured_worker.get("required_category_id") == 13155, captured_worker
 
+# Slow-crediting channels rotate after the watch window without enough progress.
+entry = {
+    "progress_units": 10,
+    "rewards": [
+        {"id": "r1", "claimed": True, "required_units": 10, "progress": 1},
+        {"id": "r2", "claimed": False, "required_units": 60, "progress": 10 / 60},
+    ],
+}
+assert runner.campaign_watch_progress(entry) == 10, runner.campaign_watch_progress(entry)
+assert runner.campaign_watch_progress(
+    {"progress_units": 10, "rewards": [{"claimed": True, "required_units": 10, "progress": 1}]}
+) is None
+assert runner.campaign_watch_progress(
+    {"progress_units": 10, "rewards": [{"claimed": False, "required_units": 10, "progress": 1}]}
+) is None
+stall = {}
+assert not runner.watch_progress_slow(stall, "c1", "u1", 10, 1000, 480, 4)
+assert not runner.watch_progress_slow(stall, "c1", "u1", 11, 1479, 480, 4)
+assert runner.watch_progress_slow(stall, "c1", "u1", 12, 1480, 480, 4)
+assert not runner.watch_progress_slow(stall, "c1", "u2", 12, 1480, 480, 4)
+assert not runner.watch_progress_slow(stall, "c1", "u2", 15, 1480, 480, 4)
+assert runner.watch_progress_slow(stall, "c1", "u2", 15, 1960, 480, 4)
+assert not runner.watch_progress_slow(stall, "c1", "u2", None, 2500, 480, 4)
+assert "c1" not in stall
+
 # Connections: unknown link state is not shown as missing; failures confirm it.
 rotk = {
     "id": "rotk",

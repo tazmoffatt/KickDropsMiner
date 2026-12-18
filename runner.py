@@ -39,6 +39,8 @@ LOG_FILE = os.path.join(DATA_DIR, "runner.log")
 LOG_MAX_LINES = 600
 LOG_MAX_BYTES = 262144
 PROGRESS_SECONDS = max(30, int(os.environ.get("PROGRESS_SECONDS", "120")))
+WATCH_STALL_SECONDS = max(120, int(os.environ.get("WATCH_STALL_SECONDS", "480")))
+WATCH_MIN_CREDIT = max(1, int(os.environ.get("WATCH_MIN_CREDIT", "4")))
 TOKEN_FILE = os.path.join(DATA_DIR, "session_token")
 COOKIE_FILE = os.path.join(DATA_DIR, "cookies", "kick.com.json")
 COOKIE_EDITOR_FILE = os.path.join(DATA_DIR, "cookies", "cookie-editor.json")
@@ -491,6 +493,44 @@ def format_progress_units(value):
     if abs(number - round(number)) < 0.05:
         return str(int(round(number)))
     return f"{number:.1f}"
+
+
+def campaign_watch_progress(entry):
+    """Return progress for the next unclaimed reward that still needs watch time."""
+    if not isinstance(entry, dict):
+        return None
+    for reward in entry.get("rewards") or []:
+        if not isinstance(reward, dict) or reward.get("claimed"):
+            continue
+        required = int(reward.get("required_units") or 0)
+        progress = reward_progress_units(entry, reward)
+        if required > 0 and progress < required:
+            return progress
+        return None
+    return None
+
+
+def watch_progress_slow(state, campaign_id, url, progress, now, window, min_credit):
+    """Return True when a channel earns too little watch credit in a window."""
+    if progress is None:
+        state.pop(campaign_id, None)
+        return False
+    current = state.get(campaign_id)
+    if (
+        not current
+        or current.get("url") != url
+        or progress < (current.get("progress") or 0)
+    ):
+        state[campaign_id] = {"url": url, "progress": progress, "since": now}
+        return False
+    elapsed = now - (current.get("since") or now)
+    if elapsed < window:
+        return False
+    gained = progress - (current.get("progress") or 0)
+    if gained >= min_credit:
+        state[campaign_id] = {"url": url, "progress": progress, "since": now}
+        return False
+    return True
 
 
 def reward_image_url(value):
@@ -1639,6 +1679,7 @@ def main():
     records = {}      # campaign id -> CampaignWatcher
     cooldowns = {}    # campaign id -> next retry timestamp
     skipped = {}      # campaign id -> channel url skipped on manual switch
+    stall_state = {}  # campaign id -> recent watch-progress baseline
     last_status = 0.0
     last_progress = 0.0
     refresh_seconds = max(5, int(settings.get("refresh_minutes", 30))) * 60
@@ -1820,6 +1861,34 @@ def main():
             for campaign in wanted
         ]
 
+        # Rotate away from live channels that stop earning watch progress.
+        for campaign_id, watcher in list(records.items()):
+            if campaign_id not in wanted_ids or not watcher.alive():
+                stall_state.pop(campaign_id, None)
+                continue
+            progress = campaign_watch_progress(progress_by_id.get(campaign_id))
+            if not watch_progress_slow(
+                stall_state,
+                campaign_id,
+                watcher.url,
+                progress,
+                now,
+                WATCH_STALL_SECONDS,
+                WATCH_MIN_CREDIT,
+            ):
+                continue
+            log(
+                "watch progress stalled on",
+                watcher.url,
+                "- rotating:",
+                watcher.campaign.get("name"),
+            )
+            skipped[campaign_id] = watcher.url
+            stall_state.pop(campaign_id, None)
+            records.pop(campaign_id, None)
+            cooldowns[campaign_id] = 0
+            watcher.stop()
+
         # Stop watchers whose campaign ended or is no longer needed.
         for campaign_id in list(records):
             if campaign_id not in wanted_ids:
@@ -1836,7 +1905,9 @@ def main():
                 continue
             if watcher:
                 challenged = getattr(watcher.worker, "ended_because_challenge", False)
-                log("channel went offline, rotating:", campaign.get("name"))
+                wrong_category = getattr(watcher.worker, "ended_because_wrong_category", False)
+                reason = "changed category" if wrong_category else "went offline"
+                log(f"channel {reason}, rotating:", campaign.get("name"))
                 records.pop(campaign_id, None)
                 if challenged and now - last_clearance > 60:
                     if refresh_clearance(first_channel_url(campaign), settings):

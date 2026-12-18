@@ -20,7 +20,7 @@ Settings tab:
 
 ## What it does
 
-- **Watches campaigns for you.** Pick games in the dashboard or edit `config/settings.json`. The miner finds active campaigns, picks live channels, and moves to another channel if the current one goes offline or changes category.
+- **Watches campaigns for you.** Pick games in the dashboard or edit `config/settings.json`. The miner finds active campaigns, picks live channels, and moves to another channel if the current one goes offline, changes category, or stops earning watch progress.
 - **Claims drops and reward cases.** Finished drops and Daily/Weekly/seasonal reward cases are claimed through Kick's web API. Claimed reward cases record the revealed collectible card name and icon in claim history. Failed claims wait 10 minutes before retrying.
 - **Keeps reward watch time going.** If none of your selected games has an active campaign, the miner can watch another eligible campaign until the reward cases are done. Then it idles until something changes.
 - **Handles Cloudflare properly.** The watch browser and chromedriver come from the same FlareSolverr image that solves the challenge. That way the browser matches the `cf_clearance` cookie it receives. The worker also spots the `"Just a moment..."` page, stops counting watch time while challenged, and refreshes clearance when needed.
