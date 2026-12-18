@@ -597,7 +597,7 @@
           icon: reward.icon || '',
           game: campaign.game || '',
           type: 'Drop',
-          date: claimed ? '-' : (progressLabel || 'Watching'),
+          date: claimed ? (reward.claimed_at ? fmtDate(reward.claimed_at) : '-') : (progressLabel || 'Watching'),
           time: 0,
           status: sync,
           detail: claimed ? 'Claimed on Kick' : (progressLabel ? `Watch progress ${progressLabel}` : ''),

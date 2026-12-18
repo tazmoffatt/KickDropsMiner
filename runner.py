@@ -1080,6 +1080,21 @@ def notify_connection_changes(settings, connections):
         )
 
 
+def note_drop_claimed(reward, now):
+    """Record when a drop reward was first seen as claimed."""
+    if not isinstance(reward, dict) or not reward.get("claimed"):
+        return
+    reward_id = reward.get("id")
+    if not reward_id:
+        return
+    claimed_at = RUNTIME.setdefault("drop_claimed_at", {})
+    key = str(reward_id)
+    if key in claimed_at:
+        return
+    parsed = _reward_claimed_timestamp(reward.get("claimed_at"))
+    claimed_at[key] = int(parsed if parsed else now)
+
+
 def load_runtime():
     try:
         with open(STATUS_FILE, "r", encoding="utf-8") as fh:
@@ -1087,6 +1102,13 @@ def load_runtime():
         claims = data.get("claims")
         if isinstance(claims, list):
             RUNTIME["claims"] = claims[-CLAIMS_LIMIT:]
+        claimed_at = data.get("drop_claimed_at")
+        if isinstance(claimed_at, dict):
+            RUNTIME["drop_claimed_at"] = {
+                str(key): int(value)
+                for key, value in claimed_at.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+            }
     except (OSError, ValueError):
         pass
 
@@ -1098,7 +1120,9 @@ def write_status(records, entries, connections, settings, error=None):
         campaign = watcher.campaign
         entry = progress_by_id.get(campaign_id) or {}
         rewards = []
+        claimed_times = RUNTIME.get("drop_claimed_at") or {}
         for reward in entry.get("rewards", []) if isinstance(entry, dict) else []:
+            claimed_at = claimed_times.get(str(reward.get("id")) or "")
             rewards.append(
                 {
                     "id": reward.get("id"),
@@ -1106,6 +1130,7 @@ def write_status(records, entries, connections, settings, error=None):
                     "progress": reward_progress_units(entry, reward),
                     "required_units": reward.get("required_units", 0),
                     "claimed": bool(reward.get("claimed")),
+                    "claimed_at": int(claimed_at) if claimed_at else None,
                     "icon": reward_image_url(reward.get("image_url")),
                 }
             )
@@ -1143,6 +1168,7 @@ def write_status(records, entries, connections, settings, error=None):
         "rewards": RUNTIME.get("rewards", []),
         "streak": RUNTIME.get("streak", {}),
         "claims": RUNTIME["claims"][-CLAIMS_LIMIT:],
+        "drop_claimed_at": dict(RUNTIME.get("drop_claimed_at") or {}),
         "connections": connections,
     }
     tmp = STATUS_FILE + ".tmp"
@@ -1272,6 +1298,7 @@ def check_progress(records, campaigns, settings):
                             + (f"\nConnect required: {connect_url}" if connect_url else ""),
                             0xEF4444,
                         )
+            note_drop_claimed(reward, now)
             parts.append(
                 f"{reward_name} {format_progress_units(progress)}/{reward.get('required_units', '?')}"
                 + (" (claimed)" if reward.get("claimed") else "")

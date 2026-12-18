@@ -229,6 +229,7 @@ claimed_calls.clear()
 runner.RUNTIME["claims"] = []
 runner.RUNTIME["claim_attempts"] = {}
 runner.RUNTIME["connection_alerts"] = {}
+runner.RUNTIME["drop_claimed_at"] = {}
 runner.fetch_progress = lambda: (
     True,
     [
@@ -253,6 +254,12 @@ watching_rewards = status["watching"][0]["rewards"]
 assert watching_rewards[0]["claimed"] is True and watching_rewards[0]["progress"] == 120, watching_rewards
 assert watching_rewards[1]["claimed"] is False and watching_rewards[1]["progress"] == 130, watching_rewards
 assert watching_rewards[0]["icon"] == ""
+assert isinstance(watching_rewards[0]["claimed_at"], int) and watching_rewards[0]["claimed_at"] > 0, watching_rewards
+assert watching_rewards[1]["claimed_at"] is None, watching_rewards
+assert "f1" in status["drop_claimed_at"], status["drop_claimed_at"]
+runner.RUNTIME["drop_claimed_at"] = {}
+runner.load_runtime()
+assert "f1" in runner.RUNTIME["drop_claimed_at"], runner.RUNTIME["drop_claimed_at"]
 print("fraction progress auto-claim OK:", watching_rewards)
 
 # Connection alerts fire once when Kick reports the app is unlinked, then once on restore.
