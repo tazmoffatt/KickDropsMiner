@@ -1075,6 +1075,13 @@ def backfill_reward_claims(reward_cases, claims=None, history=None):
             continue
         matches = [entry for entry in (history or []) if _claim_matches_history(claim, entry)]
         if not matches:
+            reward = str(claim.get("reward") or "").strip()
+            icon = _safe_kick_image_url(claim.get("icon") or "")
+            if reward in ("", "Reward case", "Reward Case") and _is_placeholder_image(icon):
+                claim["reward"] = "Watch time"
+                claim["reward_type"] = "watch_time"
+                claim["reward_name"] = "XP"
+                updated += 1
             continue
         entry = min(
             matches,

@@ -252,6 +252,21 @@ assert history_claims[0]["reward"] == "Collectible: Rare Emote - Slide Thru", hi
 assert history_claims[0]["reward_type"] == "emote" and history_claims[0]["reward_name"] == "Slide Thru", history_claims
 assert history_claims[0]["icon"] == "https://content.kick.com/public/rewards/thumbnails/slide.webp", history_claims
 
+# Older generic claims with Kick's XP placeholder icon are duplicate watch-time rewards.
+xp_claims = [
+    {
+        "time": 1797735647,
+        "kind": "reward",
+        "campaign": "Christmas Reward Case",
+        "reward": "Reward case",
+        "icon": "https://ext.cdn.kick.com/placeholder/placeholderxp.png",
+        "status": "claimed",
+    }
+]
+assert runner.backfill_reward_claims([], xp_claims, history_entries) == 1
+assert xp_claims[0]["reward"] == "Watch time", xp_claims
+assert xp_claims[0]["reward_type"] == "watch_time" and xp_claims[0]["reward_name"] == "XP", xp_claims
+
 # Reward claims record emote type, name and icon from the challenge catalog.
 emote_catalog = {
     "emb1": {
