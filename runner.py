@@ -643,6 +643,8 @@ def fetch_org_accounts():
 
 REWARD_CATALOG_TTL = 3600
 REWARD_CATALOG = {}
+REWARD_HISTORY_TTL = 3600
+REWARD_HISTORY_CACHE = {"time": 0.0, "entries": []}
 REWARD_TYPE_LABELS = {
     "emote": "Emote",
     "badge": "Badge",
@@ -721,6 +723,49 @@ def fetch_reward_catalog(challenge_id):
     if items:
         REWARD_CATALOG[key] = (now, items)
     return items
+
+
+def fetch_reward_history():
+    """Collectible rewards Kick recorded for this account, newest data cached hourly."""
+    now = time.time()
+    cached_at = REWARD_HISTORY_CACHE.get("time") or 0
+    if cached_at and now - cached_at < REWARD_HISTORY_TTL:
+        return REWARD_HISTORY_CACHE.get("entries") or []
+    status, payload = kick_json("https://web.kick.com/api/v2/rewards")
+    if status != 200 or not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    raw = data.get("rewards") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    entries = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("display_label") or item.get("name") or "").strip()
+        reward_type = str(item.get("type") or "").strip().lower()
+        if not name or not reward_type:
+            continue
+        rarity = str(item.get("rarity") or "").strip().lower()
+        icon = _safe_kick_image_url(item.get("thumbnail_url") or item.get("card_url"))
+        details = reward_winner_details(
+            {"name": name, "rarity": rarity, "type": reward_type, "thumbnail_url": icon}
+        )
+        entries.append(
+            {
+                "label": details["label"],
+                "name": details["name"] or name,
+                "type": details["type"] or reward_type,
+                "rarity": rarity,
+                "icon": icon,
+                "obtained_ts": _reward_claimed_timestamp(item.get("obtained_at")),
+                "source": str(item.get("source_label") or "").strip(),
+                "reward_id": str(item.get("reward_id") or "").strip(),
+            }
+        )
+    REWARD_HISTORY_CACHE["time"] = now
+    REWARD_HISTORY_CACHE["entries"] = entries
+    return entries
 
 
 def fetch_reward_challenges():
@@ -951,7 +996,23 @@ def _reward_claimed_timestamp(value):
         return None
 
 
-def backfill_reward_claims(reward_cases, claims=None):
+def _claim_matches_history(claim, entry):
+    obtained = entry.get("obtained_ts")
+    if obtained is None or claim.get("time") is None:
+        return False
+    try:
+        if abs(float(claim["time"]) - float(obtained)) > 600:
+            return False
+    except (TypeError, ValueError):
+        return False
+    source = str(entry.get("source") or "")
+    campaign = str(claim.get("campaign") or "")
+    if source and campaign and source.casefold() != campaign.casefold():
+        return False
+    return True
+
+
+def backfill_reward_claims(reward_cases, claims=None, history=None):
     """Fill missing reward item names on past claim records from claimed challenges."""
     claims = RUNTIME.get("claims", []) if claims is None else claims
     updated = 0
@@ -1007,6 +1068,32 @@ def backfill_reward_claims(reward_cases, claims=None):
                 changed = True
             if changed:
                 updated += 1
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        if claim.get("kind") != "reward" or claim.get("status") != "claimed":
+            continue
+        matches = [entry for entry in (history or []) if _claim_matches_history(claim, entry)]
+        if not matches:
+            continue
+        entry = min(
+            matches,
+            key=lambda item: abs(float(claim.get("time") or 0) - float(item.get("obtained_ts") or 0)),
+        )
+        changed = False
+        for key, value in (
+            ("reward", entry.get("label")),
+            ("reward_type", entry.get("type")),
+            ("reward_name", entry.get("name")),
+        ):
+            if value and claim.get(key) != value:
+                claim[key] = value
+                changed = True
+        if entry.get("icon") and claim.get("icon") != entry["icon"]:
+            claim["icon"] = entry["icon"]
+            changed = True
+        if changed:
+            updated += 1
     return updated
 
 
@@ -1597,7 +1684,7 @@ def check_progress(records, campaigns, settings):
     notify_connection_changes(settings, connections)
 
     reward_cases = fetch_reward_challenges()
-    backfill_reward_claims(reward_cases)
+    backfill_reward_claims(reward_cases, history=fetch_reward_history())
     if auto_claim_rewards:
         for reward in reward_cases:
             threshold = reward.get("threshold") or 0

@@ -38,6 +38,7 @@ os.environ["KICK_DATA_DIR"] = tmp
 spec = importlib.util.spec_from_file_location("kdm_runner", str(ROOT / "runner.py"))
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+runner.fetch_reward_history = lambda: []
 
 claimed_calls = []
 runner.fetch_progress = lambda: (
@@ -216,6 +217,40 @@ assert runner.backfill_reward_claims(
 ) == 1
 assert old_claims[0]["reward"] == "Collectible: Uncommon Emote - AINTNOWAY", old_claims
 assert old_claims[0]["reward_type"] == "emote" and old_claims[0]["reward_name"] == "AINTNOWAY", old_claims
+
+# Past generic reward claims are matched to Kick's reward history by time and source.
+history_claims = [
+    {
+        "time": 1797821917,
+        "kind": "reward",
+        "campaign": "Christmas Reward Case",
+        "reward": "Reward case",
+        "icon": "",
+        "status": "claimed",
+    }
+]
+history_entries = [
+    {
+        "label": "Collectible: Uncommon Emote - Santa Jam",
+        "name": "Santa Jam",
+        "type": "emote",
+        "icon": "https://content.kick.com/public/rewards/thumbnails/santa.webp",
+        "obtained_ts": 1797390017.6,
+        "source": "Christmas Reward Case",
+    },
+    {
+        "label": "Collectible: Rare Emote - Slide Thru",
+        "name": "Slide Thru",
+        "type": "emote",
+        "icon": "https://content.kick.com/public/rewards/thumbnails/slide.webp",
+        "obtained_ts": 1797821919.2,
+        "source": "Christmas Reward Case",
+    },
+]
+assert runner.backfill_reward_claims([], history_claims, history_entries) == 1
+assert history_claims[0]["reward"] == "Collectible: Rare Emote - Slide Thru", history_claims
+assert history_claims[0]["reward_type"] == "emote" and history_claims[0]["reward_name"] == "Slide Thru", history_claims
+assert history_claims[0]["icon"] == "https://content.kick.com/public/rewards/thumbnails/slide.webp", history_claims
 
 # Reward claims record emote type, name and icon from the challenge catalog.
 emote_catalog = {

@@ -243,6 +243,46 @@ assert parsed_rewards[0]["icon"] == card_url, parsed_rewards
 assert parsed_rewards[0]["claimed_at"] == "2026-12-15T09:12:56Z", parsed_rewards
 runner.REWARD_CATALOG.clear()
 
+# Kick's reward history maps old reward-case claims to the emote that was won.
+runner.REWARD_HISTORY_CACHE["time"] = 0.0
+runner.REWARD_HISTORY_CACHE["entries"] = []
+orig_kick_json = runner.kick_json
+
+
+def fake_history_json(url, **kw):
+    if url.endswith("/v2/rewards"):
+        return (
+            200,
+            {
+                "data": {
+                    "rewards": [
+                        {
+                            "display_label": "Slide Thru",
+                            "obtained_at": "2026-12-21T02:58:39.218005Z",
+                            "rarity": "rare",
+                            "reward_id": "rid",
+                            "source_label": "Christmas Reward Case",
+                            "thumbnail_url": "https://content.kick.com/public/rewards/thumbnails/slide.webp",
+                            "type": "emote",
+                        }
+                    ]
+                }
+            },
+        )
+    return 200, {}
+
+
+runner.kick_json = fake_history_json
+history = runner.fetch_reward_history()
+runner.kick_json = orig_kick_json
+assert len(history) == 1, history
+assert history[0]["label"] == "Collectible: Rare Emote - Slide Thru", history
+assert history[0]["type"] == "emote" and history[0]["name"] == "Slide Thru", history
+assert history[0]["source"] == "Christmas Reward Case", history
+assert history[0]["icon"] == "https://content.kick.com/public/rewards/thumbnails/slide.webp", history
+runner.REWARD_HISTORY_CACHE["time"] = 0.0
+runner.REWARD_HISTORY_CACHE["entries"] = []
+
 # Cookie signature changes when login cookies change, not for clearance cookies.
 assert runner.auth_cookie_signature() == ""
 cookie_dir = pathlib.Path(tmp) / "cookies"
