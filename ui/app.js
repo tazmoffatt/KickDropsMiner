@@ -423,10 +423,32 @@
         rightTop = '<span class="text-kick-amber">Claimable</span>';
       }
       const rewardIcon = safeIconUrl(item.icon);
-      const winnerHtml = claimed && item.winner
+      const winnerTypeLabels = {
+        emote: 'Emote',
+        badge: 'Badge',
+        skin: 'Skin',
+        card: 'Card',
+        redeemable_code: 'Reward',
+        kicks: 'Kick Gift',
+        streak_recharge: 'Streak Recharge',
+        watch_time: 'Watch Time',
+      };
+      const winnerType = String(item.winner_type || '').toLowerCase();
+      const winnerTypeLabel = winnerTypeLabels[winnerType] || '';
+      const winnerRarity = String(item.winner_rarity || '').trim();
+      const winnerKind = winnerTypeLabel
+        ? (winnerRarity ? `${winnerRarity.charAt(0).toUpperCase()}${winnerRarity.slice(1)} ` : '') + winnerTypeLabel
+        : '';
+      const winnerName = winnerType === 'watch_time'
+        ? (item.winner || 'Watch time')
+        : (item.winner_name || item.winner || '');
+      const winnerHtml = claimed && (winnerName || rewardIcon || winnerKind)
         ? `<div class="flex items-center gap-2 mt-2">
             ${rewardIcon ? `<img src="${esc(rewardIcon)}" alt="" loading="lazy" class="w-8 h-11 rounded bg-kick-bg border border-kick-border object-contain p-0.5 shrink-0" />` : ''}
-            <span class="text-[11px] font-mono text-kick-muted truncate">${esc(item.winner)}</span>
+            <div class="min-w-0">
+              ${winnerKind ? `<div class="text-[10px] font-mono uppercase tracking-wide text-kick-dim">${esc(winnerKind)}</div>` : ''}
+              <div class="text-xs font-medium text-kick-text leading-snug break-words">${esc(winnerName)}</div>
+            </div>
           </div>`
         : '';
       return `

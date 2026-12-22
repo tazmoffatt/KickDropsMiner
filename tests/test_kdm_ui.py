@@ -124,6 +124,7 @@ try:
     check("no misleading Not Linked badge", "Not Linked" not in raw)
     check("connection statuses", "Needs connection" in raw and "Link available" in raw)
     check("reward winner and icon rendering", "item.winner" in raw and "safeIconUrl" in raw and "item.icon" in raw)
+    check("reward emote details rendering", "winner_type" in raw and "winner_name" in raw and "winnerKind" in raw and "break-words" in raw)
     check("version footer wiring", "/api/version" in raw and "renderVersion" in raw and "isSafeGithubUrl" in raw)
     check("activity console UI", "consolePanel" in raw and "consoleOutput" in raw and "/api/logs" in raw and "loadConsole" in raw)
     (cfg / "runner.log").write_text("[12:00:00] hello\n[12:00:01] world\n", encoding="utf-8")

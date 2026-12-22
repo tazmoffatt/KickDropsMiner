@@ -146,36 +146,102 @@ parsed = runner._org_accounts_from_payload(
 )
 assert parsed == [{"organization_id": "org-x", "organization_name": "Facepunch", "provider": "facepunch"}], parsed
 
-# Reward winner card name and icon are parsed from Kick's challenge data.
+# Reward winner labels and icons are parsed from Kick's challenge data.
 card_url = "https://ext.cdn.kick.com/chat/emotes/cards/AINTNOWAY_Uncommon_card_04547abb30344d2da205b7172180d1fb.png"
 card_winner = {"card_url": card_url, "id": "card1", "rarity": "uncommon", "thumbnail_url": "https://files.kick.com/emotes/5748043/fullsize"}
 assert runner.reward_winner_name({"data": {"winner": card_winner}}) == "Collectible: Uncommon Card - AINTNOWAY"
 assert runner.reward_winner_icon_from_body({"data": {"winner": card_winner}}) == card_url
 assert runner.reward_winner_name({"data": {"winner": {"name": "Kick Large Box"}}}) == "Kick Large Box"
 assert runner.reward_winner_icon({"card_url": "http://evil.test/x.png"}) == ""
+emote_catalog = {
+    "card1": {
+        "name": "AINTNOWAY",
+        "type": "emote",
+        "rarity": "uncommon",
+        "thumbnail_url": "https://files.kick.com/emotes/5748043/fullsize",
+    }
+}
+emote_details = runner.reward_winner_details(card_winner, emote_catalog)
+assert emote_details["label"] == "Collectible: Uncommon Emote - AINTNOWAY", emote_details
+assert emote_details["type"] == "emote" and emote_details["name"] == "AINTNOWAY", emote_details
+assert emote_details["icon"] == card_url, emote_details
+# Emote rewards without a card image use the catalog thumbnail and display label.
+slide_winner = {
+    "id": "emote1",
+    "rarity": "rare",
+    "thumbnail_url": "https://content.kick.com/public/rewards/thumbnails/slide.webp",
+}
+slide_catalog = {
+    "emote1": {
+        "name": "Slide Thru",
+        "type": "emote",
+        "rarity": "rare",
+        "thumbnail_url": "https://content.kick.com/public/rewards/thumbnails/slide.webp",
+    }
+}
+slide_details = runner.reward_winner_details(slide_winner, slide_catalog)
+assert slide_details["label"] == "Collectible: Rare Emote - Slide Thru", slide_details
+assert slide_details["icon"] == "https://content.kick.com/public/rewards/thumbnails/slide.webp", slide_details
+# Duplicate rewards convert into watch time and use Kick's XP placeholder.
+xp_winner = {
+    "card_url": "https://ext.cdn.kick.com/placeholder/placeholderxp.png",
+    "id": "00000000-0000-0000-0000-000000000000",
+    "rarity": "common",
+    "thumbnail_url": "https://ext.cdn.kick.com/placeholder/placeholderxp.png",
+    "watch_time": {"watch_time_minutes": 90},
+}
+xp_details = runner.reward_winner_details(xp_winner)
+assert xp_details["label"] == "+90 min watch time" and xp_details["type"] == "watch_time", xp_details
+assert xp_details["icon"] == "https://ext.cdn.kick.com/placeholder/placeholderxp.png", xp_details
+
 orig_kick_json = runner.kick_json
-runner.kick_json = lambda url, **kw: (
-    200,
-    {
-        "data": [
+runner.REWARD_CATALOG.clear()
+
+
+def fake_kick_json(url, **kw):
+    if url.endswith("/rewards"):
+        return (
+            200,
             {
-                "id": "c1",
-                "name": "Daily Reward",
-                "recurrence": "daily",
-                "status": "claimed",
-                "claimed_at": "2026-12-15T09:12:56Z",
-                "condition": {"progress": 60, "threshold": 60, "type": "watch_time_minutes"},
-                "window": {"starts_at": "2026-12-15T00:00:00Z", "ends_at": "2026-12-16T00:00:00Z"},
-                "winner": card_winner,
-            }
-        ]
-    },
-)
+                "data": [
+                    {
+                        "display_label": "AINTNOWAY",
+                        "id": "card1",
+                        "rarity": "uncommon",
+                        "thumbnail_url": "https://files.kick.com/emotes/5748043/fullsize",
+                        "type": "emote",
+                    }
+                ]
+            },
+        )
+    return (
+        200,
+        {
+            "data": [
+                {
+                    "id": "c1",
+                    "name": "Daily Reward",
+                    "recurrence": "daily",
+                    "status": "claimed",
+                    "claimed_at": "2026-12-15T09:12:56Z",
+                    "condition": {"progress": 60, "threshold": 60, "type": "watch_time_minutes"},
+                    "window": {"starts_at": "2026-12-15T00:00:00Z", "ends_at": "2026-12-16T00:00:00Z"},
+                    "winner": card_winner,
+                }
+            ]
+        },
+    )
+
+
+runner.kick_json = fake_kick_json
 parsed_rewards = runner.fetch_reward_challenges()
 runner.kick_json = orig_kick_json
-assert parsed_rewards[0]["winner"] == "Collectible: Uncommon Card - AINTNOWAY", parsed_rewards
+assert parsed_rewards[0]["winner"] == "Collectible: Uncommon Emote - AINTNOWAY", parsed_rewards
+assert parsed_rewards[0]["winner_type"] == "emote", parsed_rewards
+assert parsed_rewards[0]["winner_name"] == "AINTNOWAY", parsed_rewards
 assert parsed_rewards[0]["icon"] == card_url, parsed_rewards
 assert parsed_rewards[0]["claimed_at"] == "2026-12-15T09:12:56Z", parsed_rewards
+runner.REWARD_CATALOG.clear()
 
 # Cookie signature changes when login cookies change, not for clearance cookies.
 assert runner.auth_cookie_signature() == ""

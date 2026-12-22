@@ -186,6 +186,74 @@ assert runner.backfill_reward_claims(
 assert claims[0]["reward"] == "Collectible: Uncommon Card - AINTNOWAY", claims
 assert claims[0]["icon"] == card_url and claims[0]["challenge_id"] == "c9", claims
 print("reward claim backfill OK:", claims[0])
+
+# Earlier card-labelled claims for the same day are upgraded to the emote label.
+old_claims = [
+    {
+        "time": 1797325975,
+        "kind": "reward",
+        "challenge_id": "c9",
+        "reward": "Collectible: Uncommon Card - AINTNOWAY",
+        "icon": card_url,
+        "status": "claimed",
+    }
+]
+assert runner.backfill_reward_claims(
+    [
+        {
+            "id": "c9",
+            "name": "Daily Reward",
+            "recurrence": "daily",
+            "status": "claimed",
+            "claimed_at": "2026-12-15T09:12:56Z",
+            "winner": "Collectible: Uncommon Emote - AINTNOWAY",
+            "winner_type": "emote",
+            "winner_name": "AINTNOWAY",
+            "icon": card_url,
+        }
+    ],
+    old_claims,
+) == 1
+assert old_claims[0]["reward"] == "Collectible: Uncommon Emote - AINTNOWAY", old_claims
+assert old_claims[0]["reward_type"] == "emote" and old_claims[0]["reward_name"] == "AINTNOWAY", old_claims
+
+# Reward claims record emote type, name and icon from the challenge catalog.
+emote_catalog = {
+    "emb1": {
+        "name": "Slide Thru",
+        "type": "emote",
+        "rarity": "rare",
+        "thumbnail_url": "https://content.kick.com/public/rewards/thumbnails/slide.webp",
+    }
+}
+orig_fetch_catalog = runner.fetch_reward_catalog
+runner.fetch_reward_catalog = lambda cid: emote_catalog if str(cid) == "c10" else {}
+runner.fetch_reward_challenges = lambda: [
+    {
+        "id": "c10",
+        "name": "Christmas Reward Case",
+        "recurrence": "daily",
+        "status": "claimable",
+        "progress": 90,
+        "threshold": 90,
+    }
+]
+emote_card_url = "https://ext.cdn.kick.com/chat/emotes/cards/SlideThru_Rare_card_abc123.png"
+runner.claim_reward_challenge = lambda cid: (
+    True,
+    {"data": {"winner": {"id": "emb1", "rarity": "rare", "card_url": emote_card_url}}},
+)
+runner.RUNTIME["claims"] = []
+runner.RUNTIME["claim_attempts"] = {}
+runner.check_progress({}, [], {"auto_claim": True})
+status = json.load(open(os.path.join(tmp, "status.json")))
+emote_claim = [c for c in status["claims"] if c.get("kind") == "reward"][0]
+assert emote_claim["reward"] == "Collectible: Rare Emote - Slide Thru", emote_claim
+assert emote_claim["reward_type"] == "emote" and emote_claim["reward_name"] == "Slide Thru", emote_claim
+assert emote_claim["icon"] == emote_card_url, emote_claim
+assert status["rewards"][0]["winner_type"] == "emote", status["rewards"]
+print("reward emote claim OK:", emote_claim)
+runner.fetch_reward_catalog = orig_fetch_catalog
 runner.fetch_progress = orig_fetch_progress
 
 # Failure path with connect_url, and cooldown prevents rapid repeat.

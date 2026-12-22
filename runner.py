@@ -641,6 +641,88 @@ def fetch_org_accounts():
     return _org_accounts_from_payload(payload)
 
 
+REWARD_CATALOG_TTL = 3600
+REWARD_CATALOG = {}
+REWARD_TYPE_LABELS = {
+    "emote": "Emote",
+    "badge": "Badge",
+    "skin": "Skin",
+    "card": "Card",
+    "collectible": "Collectible",
+    "redeemable_code": "Redeemable Code",
+    "kicks": "Kick Gift",
+    "streak_recharge": "Streak Recharge",
+    "watch_time": "Watch Time",
+}
+COLLECTIBLE_REWARD_TYPES = {"emote", "badge", "skin", "card", "collectible"}
+
+
+def _safe_kick_image_url(url):
+    """Only return HTTPS URLs hosted on a Kick domain."""
+    url = str(url or "").strip()
+    if not url:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not (host == "kick.com" or host.endswith(".kick.com")):
+        return ""
+    return url
+
+
+def _is_placeholder_image(url):
+    try:
+        path = urllib.parse.urlparse(str(url or "")).path.lower()
+    except ValueError:
+        return False
+    return "placeholder" in path
+
+
+def fetch_reward_catalog(challenge_id):
+    """Possible rewards for one reward case, keyed by reward id."""
+    if not challenge_id:
+        return {}
+    key = str(challenge_id)
+    cached = REWARD_CATALOG.get(key)
+    now = time.time()
+    if cached and now - cached[0] < REWARD_CATALOG_TTL:
+        return cached[1]
+    status, payload = kick_json(
+        f"https://web.kick.com/api/v1/gamification/challenges/{urllib.parse.quote(key, safe='')}/rewards"
+    )
+    if status != 200 or not isinstance(payload, dict):
+        return {}
+    items = {}
+    data = payload.get("data")
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            reward_id = str(item.get("id") or "").strip()
+            reward_type = str(item.get("type") or "").strip().lower()
+            name = str(item.get("display_label") or item.get("name") or "").strip()
+            if not reward_id or not reward_type or not name:
+                continue
+            minutes = item.get("watch_time_minutes")
+            try:
+                minutes = int(minutes) if minutes is not None else None
+            except (TypeError, ValueError):
+                minutes = None
+            items[reward_id] = {
+                "id": reward_id,
+                "name": name,
+                "type": reward_type,
+                "rarity": str(item.get("rarity") or "").strip().lower(),
+                "thumbnail_url": _safe_kick_image_url(item.get("thumbnail_url")),
+                "watch_time_minutes": minutes,
+            }
+    if items:
+        REWARD_CATALOG[key] = (now, items)
+    return items
+
+
 def fetch_reward_challenges():
     """Daily / weekly / seasonal watch-time reward cases (Rewards Hub)."""
     status, payload = kick_json("https://web.kick.com/api/v1/gamification/challenges")
@@ -659,9 +741,12 @@ def fetch_reward_challenges():
             condition = {}
         if not isinstance(period, dict):
             period = {}
+        item_id = item.get("id")
+        catalog = fetch_reward_catalog(item_id) if item_id else {}
+        details = reward_winner_details(item.get("winner"), catalog)
         rewards.append(
             {
-                "id": item.get("id"),
+                "id": item_id,
                 "name": item.get("name") or "Reward",
                 "recurrence": item.get("recurrence") or "",
                 "status": item.get("status") or "in_progress",
@@ -673,8 +758,11 @@ def fetch_reward_challenges():
                 "ends_at": period.get("ends_at"),
                 "description": item.get("description") or "",
                 "claimed_at": item.get("claimed_at"),
-                "winner": reward_winner_label(item.get("winner")),
-                "icon": reward_winner_icon(item.get("winner")),
+                "winner": details["label"],
+                "icon": details["icon"],
+                "winner_type": details["type"],
+                "winner_name": details["name"],
+                "winner_rarity": details["rarity"],
             }
         )
     return rewards
@@ -722,42 +810,93 @@ def _reward_card_info(card_url):
     return match.group("card").strip(), match.group("rarity")
 
 
-def reward_winner_label(value):
-    """Human label for a winner object, e.g. Collectible: Uncommon Card - AINTNOWAY."""
-    if isinstance(value, str):
-        return value.strip()
-    if not isinstance(value, dict):
-        return ""
-    for field in ("name", "title", "display_name"):
-        if value.get(field):
-            return str(value[field])
-    card_url = value.get("card_url") or value.get("cardUrl") or ""
-    card, card_rarity = _reward_card_info(card_url)
-    if card:
-        rarity = str(value.get("rarity") or card_rarity or "").strip()
-        kind = f"{rarity.title()} Card" if rarity else "Card"
-        return f"Collectible: {kind} - {card}"
-    for field in ("type",):
-        if value.get(field):
-            return str(value[field])
-    return ""
-
-
-def reward_winner_icon(value):
-    """Return a safe HTTPS Kick-hosted image URL for a winner object."""
-    if not isinstance(value, dict):
-        return ""
-    url = str(value.get("card_url") or value.get("cardUrl") or "").strip()
-    if not url:
-        return ""
+def _winner_watch_minutes(value, entry=None):
+    minutes = None
+    if isinstance(value, dict):
+        watch_time = value.get("watch_time")
+        if isinstance(watch_time, dict):
+            minutes = watch_time.get("watch_time_minutes")
+        if minutes is None:
+            minutes = value.get("watch_time_minutes")
+    if minutes is None and isinstance(entry, dict) and entry.get("type") == "watch_time":
+        minutes = entry.get("watch_time_minutes")
+    if minutes is None:
+        return None
     try:
-        parsed = urllib.parse.urlparse(url)
-    except ValueError:
-        return ""
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not (host == "kick.com" or host.endswith(".kick.com")):
-        return ""
-    return url
+        return int(minutes)
+    except (TypeError, ValueError):
+        return None
+
+
+def reward_winner_details(value, catalog=None):
+    """Resolve a Kick reward winner into label, icon, type and display name."""
+    info = {"label": "", "icon": "", "type": "", "name": "", "rarity": ""}
+    if isinstance(value, str):
+        info["label"] = value.strip()
+        return info
+    if not isinstance(value, dict):
+        return info
+    catalog = catalog if isinstance(catalog, dict) else {}
+    reward_id = str(value.get("id") or "").strip()
+    entry = catalog.get(reward_id) if reward_id else None
+    if not isinstance(entry, dict):
+        entry = {}
+    card_url = value.get("card_url") or value.get("cardUrl") or ""
+    thumbnail_url = value.get("thumbnail_url") or value.get("thumbnailUrl") or ""
+    card, card_rarity = _reward_card_info(card_url)
+    reward_type = str(entry.get("type") or value.get("type") or "").strip().lower()
+    rarity = str(value.get("rarity") or entry.get("rarity") or card_rarity or "").strip().lower()
+    name = str(entry.get("name") or "").strip()
+    if not name:
+        for field in ("name", "title", "display_name"):
+            if value.get(field):
+                name = str(value[field]).strip()
+                break
+    if not name:
+        name = card
+    icon = ""
+    for candidate in (card_url, thumbnail_url, entry.get("thumbnail_url") or ""):
+        safe = _safe_kick_image_url(candidate)
+        if safe and not _is_placeholder_image(safe):
+            icon = safe
+            break
+    if not icon:
+        icon = _safe_kick_image_url(card_url)
+    info["icon"] = icon
+    info["rarity"] = rarity
+    minutes = _winner_watch_minutes(value, entry)
+    if minutes is not None or _is_placeholder_image(card_url):
+        info["type"] = "watch_time"
+        info["name"] = "XP"
+        info["label"] = f"+{minutes} min watch time" if minutes else "Watch time"
+        return info
+    if not reward_type and card:
+        reward_type = "card"
+    info["type"] = reward_type
+    info["name"] = name
+    type_label = REWARD_TYPE_LABELS.get(reward_type, "")
+    if not name:
+        info["label"] = type_label
+        return info
+    if type_label:
+        kind = f"{rarity.title()} {type_label}" if rarity else type_label
+        if reward_type in COLLECTIBLE_REWARD_TYPES:
+            info["label"] = f"Collectible: {kind} - {name}"
+        else:
+            info["label"] = f"{kind} - {name}"
+    else:
+        info["label"] = name
+    return info
+
+
+def reward_winner_label(value, catalog=None):
+    """Human label for a winner object, e.g. Collectible: Rare Emote - Slide Thru."""
+    return reward_winner_details(value, catalog)["label"]
+
+
+def reward_winner_icon(value, catalog=None):
+    """Return a safe HTTPS Kick-hosted image URL for a winner object."""
+    return reward_winner_details(value, catalog)["icon"]
 
 
 def _winner_values(body):
@@ -777,18 +916,27 @@ def _winner_values(body):
     return values
 
 
-def reward_winner_name(body):
+def reward_winner_details_from_body(body, catalog=None):
+    """Resolve the first known winner in a claim response or challenge payload."""
+    for value in _winner_values(body):
+        details = reward_winner_details(value, catalog)
+        if details["label"] or details["icon"]:
+            return details
+    return {"label": "", "icon": "", "type": "", "name": "", "rarity": ""}
+
+
+def reward_winner_name(body, catalog=None):
     """Extract the claimed reward label from a claim response or challenge payload."""
     for value in _winner_values(body):
-        label = reward_winner_label(value)
+        label = reward_winner_details(value, catalog)["label"]
         if label:
             return label
     return ""
 
 
-def reward_winner_icon_from_body(body):
+def reward_winner_icon_from_body(body, catalog=None):
     for value in _winner_values(body):
-        icon = reward_winner_icon(value)
+        icon = reward_winner_details(value, catalog)["icon"]
         if icon:
             return icon
     return ""
@@ -819,7 +967,10 @@ def backfill_reward_claims(reward_cases, claims=None):
                 continue
             if claim.get("kind") != "reward" or claim.get("status") != "claimed":
                 continue
-            if str(claim.get("reward") or "").strip() not in ("", "Reward case", "Reward Case"):
+            old_reward = str(claim.get("reward") or "").strip()
+            generic = old_reward in ("", "Reward case", "Reward Case")
+            card_label = old_reward.startswith("Collectible:") and " Card - " in old_reward
+            if not generic and not card_label:
                 continue
             if claim.get("challenge_id"):
                 if str(claim.get("challenge_id")) != str(reward.get("id")):
@@ -833,18 +984,29 @@ def backfill_reward_claims(reward_cases, claims=None):
                     and claim.get("recurrence") != reward.get("recurrence")
                 ):
                     continue
-                if claimed_ts is not None and claim.get("time") is not None:
-                    try:
-                        if abs(float(claim["time"]) - claimed_ts) > 3600:
-                            continue
-                    except (TypeError, ValueError):
-                        pass
-            claim["reward"] = winner
-            if reward.get("icon"):
+            if claimed_ts is not None and claim.get("time") is not None:
+                try:
+                    if abs(float(claim["time"]) - claimed_ts) > 3600:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            changed = False
+            if claim.get("reward") != winner:
+                claim["reward"] = winner
+                changed = True
+            if reward.get("icon") and claim.get("icon") != reward["icon"]:
                 claim["icon"] = reward["icon"]
-            if reward.get("id"):
+                changed = True
+            for src_key, dst_key in (("winner_type", "reward_type"), ("winner_name", "reward_name")):
+                value = reward.get(src_key)
+                if value and claim.get(dst_key) != value:
+                    claim[dst_key] = value
+                    changed = True
+            if reward.get("id") and claim.get("challenge_id") != reward.get("id"):
                 claim["challenge_id"] = reward.get("id")
-            updated += 1
+                changed = True
+            if changed:
+                updated += 1
     return updated
 
 
@@ -1451,15 +1613,23 @@ def check_progress(records, campaigns, settings):
             attempts[key] = now
             ok, body = claim_reward_challenge(reward["id"])
             if ok:
-                winner = reward_winner_name(body)
-                winner_icon = reward_winner_icon_from_body(body)
-                if not winner or not winner_icon:
+                catalog = fetch_reward_catalog(reward.get("id"))
+                details = reward_winner_details_from_body(body, catalog)
+                winner = details["label"]
+                winner_icon = details["icon"]
+                if not winner or not winner_icon or not details.get("type"):
                     # Kick may return only a success flag on claim; the challenge
                     # list includes the revealed card and its image after claiming.
                     for fresh in fetch_reward_challenges() or []:
                         if str(fresh.get("id")) == str(reward.get("id")):
                             winner = winner or fresh.get("winner") or ""
                             winner_icon = winner_icon or fresh.get("icon") or ""
+                            if not details.get("type"):
+                                details["type"] = fresh.get("winner_type") or ""
+                            if not details.get("name"):
+                                details["name"] = fresh.get("winner_name") or ""
+                            if not details.get("rarity"):
+                                details["rarity"] = fresh.get("winner_rarity") or ""
                             if fresh.get("claimed_at"):
                                 reward["claimed_at"] = fresh.get("claimed_at")
                             break
@@ -1468,6 +1638,15 @@ def check_progress(records, campaigns, settings):
                     reward["winner"] = winner
                 if winner_icon:
                     reward["icon"] = winner_icon
+                reward_type = details.get("type") or reward.get("winner_type") or ""
+                reward_name = details.get("name") or reward.get("winner_name") or ""
+                reward_rarity = details.get("rarity") or reward.get("winner_rarity") or ""
+                if reward_type:
+                    reward["winner_type"] = reward_type
+                if reward_name:
+                    reward["winner_name"] = reward_name
+                if reward_rarity:
+                    reward["winner_rarity"] = reward_rarity
                 log("claimed reward:", reward.get("name"), "|", winner or "reward case")
                 RUNTIME["claims"].append(
                     {
@@ -1478,6 +1657,8 @@ def check_progress(records, campaigns, settings):
                         "game": "Kick Platform",
                         "campaign": reward.get("name"),
                         "reward": winner or "Reward case",
+                        "reward_type": reward_type,
+                        "reward_name": reward_name,
                         "icon": winner_icon or "",
                         "status": "claimed",
                     }
