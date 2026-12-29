@@ -59,6 +59,41 @@ assert pick["id"] == "b", pick
 assert runner.pick_fallback_campaign(campaigns, {"b": now + 120}, now)["id"] == "a"
 assert runner.pick_fallback_campaign(campaigns, {"a": now + 120, "b": now + 120}, now) is None
 
+# Completed campaigns leave the watch queue and the active campaign snapshot.
+rustmas = dict(
+    campaigns[0],
+    id="rustmas",
+    name="Rustmas 2026",
+    game="Rust",
+    rewards=[{"id": "r1", "claimed": True}, {"id": "r2", "claimed": True}],
+)
+sunset = dict(
+    campaigns[1],
+    id="sunset",
+    name="Sunset Drop",
+    game="Grand Theft Auto VI (GTA)",
+    rewards=[{"id": "r3", "claimed": True}],
+)
+progress = {
+    "rustmas": {"status": "claimed", "rewards": rustmas["rewards"]},
+    "sunset": {"status": "claimed", "rewards": sunset["rewards"]},
+}
+assert runner.campaign_completed(rustmas, progress["rustmas"]) is True
+assert runner.campaign_completed(campaigns[0], {}) is False
+assert runner.campaign_completed(
+    {"id": "x", "status": "active", "rewards": [{"claimed": False}, {"claimed": True}]},
+    {"rewards": [{"claimed": False}, {"claimed": True}]},
+) is False
+assert runner.pick_fallback_campaign([rustmas, sunset], {}, now, progress) is None
+assert runner.pick_fallback_campaign([rustmas, campaigns[0]], {}, now, progress)["id"] == "a"
+runner.write_campaigns([rustmas, sunset, dict(campaigns[0], game="Alpha")], progress)
+snapshot = __import__("json").loads(pathlib.Path(runner.CAMPAIGNS_FILE).read_text(encoding="utf-8"))
+assert snapshot["games"] == [{"name": "Alpha", "campaigns": 1}], snapshot
+assert runner.clearance_refresh_due(2000, 0, 0) is True
+assert runner.clearance_refresh_due(2000, 2000, 0) is False
+assert runner.clearance_refresh_due(4000, 2000, 3701) is False
+assert runner.clearance_refresh_due(4000, 2000, 3700) is True
+
 # Watchers must verify the streamer stays in the campaign category.
 captured_worker = {}
 orig_worker = runner.StreamWorker

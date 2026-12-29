@@ -41,6 +41,7 @@ LOG_MAX_BYTES = 262144
 PROGRESS_SECONDS = max(30, int(os.environ.get("PROGRESS_SECONDS", "120")))
 WATCH_STALL_SECONDS = max(120, int(os.environ.get("WATCH_STALL_SECONDS", "480")))
 WATCH_MIN_CREDIT = max(1, int(os.environ.get("WATCH_MIN_CREDIT", "4")))
+CLEARANCE_RETRY_SECONDS = max(30, int(os.environ.get("CLEARANCE_RETRY_SECONDS", "300")))
 TOKEN_FILE = os.path.join(DATA_DIR, "session_token")
 COOKIE_FILE = os.path.join(DATA_DIR, "cookies", "kick.com.json")
 COOKIE_EDITOR_FILE = os.path.join(DATA_DIR, "cookies", "cookie-editor.json")
@@ -139,11 +140,14 @@ def load_settings():
     return settings
 
 
-def write_campaigns(campaigns):
+def write_campaigns(campaigns, progress_by_id=None):
     """Snapshot of active campaign games for the settings UI."""
+    progress_by_id = progress_by_id if isinstance(progress_by_id, dict) else {}
     games = {}
     for campaign in campaigns:
         if campaign.get("status") != "active" or is_campaign_expired(campaign):
+            continue
+        if campaign_completed(campaign, progress_by_id.get(campaign.get("id")) or {}):
             continue
         game = (campaign.get("game") or campaign.get("game_slug") or "").strip()
         if not game:
@@ -190,13 +194,30 @@ def any_reward_needs_watch(rewards):
     return any(reward_needs_watch(reward) for reward in (rewards or []))
 
 
-def pick_fallback_campaign(campaigns, cooldowns, now):
+def campaign_completed(campaign, entry):
+    """True when Kick marks the campaign claimed or every reward is claimed."""
+    if not isinstance(campaign, dict):
+        return False
+    entry = entry if isinstance(entry, dict) else {}
+    if str(entry.get("status") or "").lower() == "claimed":
+        return True
+    rewards = entry.get("rewards")
+    if not isinstance(rewards, list) or not rewards:
+        rewards = campaign.get("rewards")
+    if not isinstance(rewards, list) or not rewards:
+        return False
+    return all(isinstance(reward, dict) and reward.get("claimed") for reward in rewards)
+
+
+def pick_fallback_campaign(campaigns, cooldowns, now, progress_by_id=None):
     """Pick any active campaign to watch for watch-time rewards."""
+    progress_by_id = progress_by_id if isinstance(progress_by_id, dict) else {}
     candidates = [
         campaign
         for campaign in campaigns
         if campaign.get("status") == "active"
         and not is_campaign_expired(campaign)
+        and not campaign_completed(campaign, progress_by_id.get(campaign.get("id")) or {})
         and cooldowns.get(campaign.get("id"), 0) <= now
     ]
     candidates.sort(
@@ -276,6 +297,11 @@ def refresh_clearance(url, settings):
     write_private_json(COOKIE_FILE, merged)
     log("clearance refreshed via flaresolverr:", len(merged), "cookies, UA", ua[:40] + "...")
     return True
+
+
+def clearance_refresh_due(now, last_clearance, last_attempt):
+    """Refresh clearance every 30 minutes, backing off after failures."""
+    return now - last_clearance > 1800 and now - last_attempt >= CLEARANCE_RETRY_SECONDS
 
 
 def first_channel_url(campaign):
@@ -1789,6 +1815,7 @@ def check_progress(records, campaigns, settings):
     RUNTIME["rewards"] = reward_cases
     RUNTIME["streak"] = fetch_streak()
     RUNTIME["claims"] = RUNTIME["claims"][-CLAIMS_LIMIT:]
+    write_campaigns(campaigns, by_id)
     write_status(records, entries, connections, settings)
 
 
@@ -1933,7 +1960,7 @@ def main():
     cleanup_chrome_profiles()
     ensure_cookies()
     last_clearance = 0.0
-    last_clearance_attempt = 0.0
+    last_clearance_attempt = time.time()
     if refresh_clearance("https://kick.com", settings):
         last_clearance = time.time()
         last_clearance_attempt = last_clearance
@@ -1990,9 +2017,7 @@ def main():
                 last_refresh = 0.0
                 last_progress = 0.0
 
-        if now - last_clearance > 1800 or (
-            not last_clearance and now - last_clearance_attempt >= 30
-        ):
+        if clearance_refresh_due(now, last_clearance, last_clearance_attempt):
             last_clearance_attempt = now
             if refresh_clearance("https://kick.com", settings):
                 last_clearance = time.time()
@@ -2049,7 +2074,7 @@ def main():
                     except Exception:  # noqa: BLE001
                         pass
                 log("active campaigns seen:", len(campaigns))
-                write_campaigns(campaigns)
+                write_campaigns(campaigns, RUNTIME.get("progress_by_id") or {})
                 active_ids = {
                     campaign.get("id")
                     for campaign in campaigns
@@ -2091,12 +2116,14 @@ def main():
         ignored = {str(cid) for cid in (settings.get("ignored_campaigns") or [])}
         priority = [str(cid) for cid in (settings.get("campaign_priority") or [])]
         priority_index = {cid: idx for idx, cid in enumerate(priority)}
+        progress_by_id = RUNTIME.get("progress_by_id") or {}
         active_campaigns = [
             campaign
             for campaign in campaigns
             if campaign.get("status") == "active"
             and not is_campaign_expired(campaign)
             and str(campaign.get("id")) not in ignored
+            and not campaign_completed(campaign, progress_by_id.get(campaign.get("id")) or {})
         ]
         selected = []
         if not paused:
@@ -2118,7 +2145,7 @@ def main():
         elif not wanted:
             fallback_enabled = bool(settings.get("fallback_games", True))
             if fallback_enabled and any_reward_needs_watch(RUNTIME.get("rewards") or []):
-                fallback = pick_fallback_campaign(active_campaigns, cooldowns, now)
+                fallback = pick_fallback_campaign(active_campaigns, cooldowns, now, progress_by_id)
                 if fallback:
                     wanted = [dict(fallback, _fallback=True)]
                     RUNTIME["idle_reason"] = ""
@@ -2130,7 +2157,6 @@ def main():
                 RUNTIME["idle_reason"] = "No active campaign matches selected games - waiting for next campaign or reward."
         wanted_ids = {campaign.get("id") for campaign in wanted}
 
-        progress_by_id = RUNTIME.get("progress_by_id") or {}
         RUNTIME["queue"] = [
             build_queue_item(campaign, progress_by_id.get(campaign.get("id")) or {}, bool(campaign.get("_fallback")))
             for campaign in wanted
@@ -2184,10 +2210,12 @@ def main():
                 reason = "changed category" if wrong_category else "went offline"
                 log(f"channel {reason}, rotating:", campaign.get("name"))
                 records.pop(campaign_id, None)
-                if challenged and now - last_clearance > 60:
+                if challenged and now - last_clearance > 60 and now - last_clearance_attempt >= 60:
+                    last_clearance_attempt = now
                     if refresh_clearance(first_channel_url(campaign), settings):
                         last_clearance = time.time()
-            elif now - last_clearance > 1800:
+            elif clearance_refresh_due(now, last_clearance, last_clearance_attempt):
+                last_clearance_attempt = now
                 if refresh_clearance(first_channel_url(campaign), settings):
                     last_clearance = time.time()
 
