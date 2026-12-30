@@ -1437,12 +1437,15 @@ DROP_INVENTORY_LIMIT = 300
 DROP_STALE_SECONDS = max(3600, int(os.environ.get("DROP_STALE_SECONDS", "86400")))
 
 
-def record_drop_inventory(entries, now):
+def record_drop_inventory(entries, now, ignored_campaigns=None):
     """Keep a durable drop list so claimed items survive campaign changes."""
     inventory = RUNTIME.setdefault("drop_inventory", {})
+    ignored = {str(cid) for cid in (ignored_campaigns or [])}
     seen = set()
     for entry in entries or []:
         if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") in ignored:
             continue
         if str(entry.get("status") or "").lower() == "expired":
             continue
@@ -1482,6 +1485,9 @@ def record_drop_inventory(entries, now):
     # Remove unclaimed drops from campaigns Kick no longer reports; keep
     # claimed history and recently seen entries.
     for reward_id, item in list(inventory.items()):
+        if str(item.get("campaign_id") or "") in ignored:
+            inventory.pop(reward_id, None)
+            continue
         if reward_id in seen or item.get("claimed"):
             continue
         if now - int(item.get("updated") or 0) > DROP_STALE_SECONDS:
@@ -1719,7 +1725,13 @@ def check_progress(records, campaigns, settings):
                 + (" (claimed)" if reward.get("claimed") else "")
             )
         log("progress:", name, "|", "; ".join(parts) or "(no rewards)")
-    record_drop_inventory(entries, now)
+    ignored = {str(cid) for cid in (settings.get("ignored_campaigns") or [])}
+    RUNTIME["claims"] = [
+        claim
+        for claim in RUNTIME["claims"]
+        if str(claim.get("campaign_id") or "") not in ignored
+    ]
+    record_drop_inventory(entries, now, ignored)
     linked = fetch_linked_accounts()
     orgs = fetch_org_accounts()
     connections = compute_connections(campaigns, entries, linked, orgs, RUNTIME.get("claims"))
