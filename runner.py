@@ -1445,21 +1445,22 @@ def record_drop_inventory(entries, now, ignored_campaigns=None):
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("id") or "") in ignored:
-            continue
         if str(entry.get("status") or "").lower() == "expired":
             continue
+        campaign_ignored = str(entry.get("id") or "") in ignored
         category = entry.get("category") if isinstance(entry.get("category"), dict) else {}
         organization = entry.get("organization") if isinstance(entry.get("organization"), dict) else {}
         for reward in entry.get("rewards") or []:
             if not isinstance(reward, dict) or not reward.get("id"):
+                continue
+            claimed = bool(reward.get("claimed"))
+            if campaign_ignored and not claimed:
                 continue
             note_drop_claimed(reward, now)
             reward_id = str(reward.get("id"))
             seen.add(reward_id)
             required = int(reward.get("required_units") or 0)
             progress = reward_progress_units(entry, reward)
-            claimed = bool(reward.get("claimed"))
             if claimed:
                 status = "claimed"
             elif required > 0 and progress >= required:
@@ -1485,7 +1486,7 @@ def record_drop_inventory(entries, now, ignored_campaigns=None):
     # Remove unclaimed drops from campaigns Kick no longer reports; keep
     # claimed history and recently seen entries.
     for reward_id, item in list(inventory.items()):
-        if str(item.get("campaign_id") or "") in ignored:
+        if str(item.get("campaign_id") or "") in ignored and not item.get("claimed"):
             inventory.pop(reward_id, None)
             continue
         if reward_id in seen or item.get("claimed"):
@@ -1730,6 +1731,7 @@ def check_progress(records, campaigns, settings):
         claim
         for claim in RUNTIME["claims"]
         if str(claim.get("campaign_id") or "") not in ignored
+        or claim.get("status") == "claimed"
     ]
     record_drop_inventory(entries, now, ignored)
     linked = fetch_linked_accounts()

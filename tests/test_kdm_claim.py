@@ -404,14 +404,27 @@ assert "fresh-unclaimed" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["dr
 runner.RUNTIME["drop_inventory"]["ignored-drop"] = {
     "id": "ignored-drop", "campaign_id": "ignored-camp", "name": "Ignored", "claimed": False, "updated": 1000000,
 }
+runner.RUNTIME["drop_inventory"]["ignored-claimed"] = {
+    "id": "ignored-claimed", "campaign_id": "ignored-camp", "name": "Ignored Claimed", "claimed": True, "updated": 1000000,
+}
 runner.record_drop_inventory(
-    [{"id": "ignored-camp", "name": "Ignored", "rewards": [{"id": "ignored-drop", "name": "Ignored", "required_units": 60}]}],
+    [{
+        "id": "ignored-camp",
+        "name": "Ignored",
+        "rewards": [
+            {"id": "ignored-drop", "name": "Ignored", "claimed": False, "required_units": 60},
+            {"id": "ignored-claimed-2", "name": "Ignored Claimed 2", "claimed": True, "required_units": 60},
+        ],
+    }],
     1000000,
     ["ignored-camp"],
 )
 assert "ignored-drop" not in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+assert "ignored-claimed" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+assert "ignored-claimed-2" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
 runner.RUNTIME["claims"] = [
     {"campaign_id": "ignored-camp", "campaign": "Ignored", "reward": "Ignored", "status": "failed"},
+    {"campaign_id": "ignored-camp", "campaign": "Ignored", "reward": "Ignored Claimed", "status": "claimed"},
     {"campaign_id": "keep-camp", "campaign": "Keep", "reward": "Keep", "status": "claimed"},
 ]
 runner.RUNTIME["rewards"] = []
@@ -419,7 +432,7 @@ runner.RUNTIME["streak"] = {}
 runner.fetch_progress = lambda: (True, [])
 runner.fetch_reward_challenges = lambda: []
 runner.check_progress({}, [], {"auto_claim": True, "ignored_campaigns": ["ignored-camp"]})
-assert [c["campaign"] for c in runner.RUNTIME["claims"]] == ["Keep"], runner.RUNTIME["claims"]
+assert sorted(c["reward"] for c in runner.RUNTIME["claims"]) == ["Ignored Claimed", "Keep"], runner.RUNTIME["claims"]
 runner.fetch_progress = orig_fetch_progress
 print("fraction progress auto-claim OK:", watching_rewards)
 
