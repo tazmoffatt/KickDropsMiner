@@ -1434,11 +1434,13 @@ def note_drop_claimed(reward, now):
 
 
 DROP_INVENTORY_LIMIT = 300
+DROP_STALE_SECONDS = max(3600, int(os.environ.get("DROP_STALE_SECONDS", "86400")))
 
 
 def record_drop_inventory(entries, now):
     """Keep a durable drop list so claimed items survive campaign changes."""
     inventory = RUNTIME.setdefault("drop_inventory", {})
+    seen = set()
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
@@ -1451,6 +1453,7 @@ def record_drop_inventory(entries, now):
                 continue
             note_drop_claimed(reward, now)
             reward_id = str(reward.get("id"))
+            seen.add(reward_id)
             required = int(reward.get("required_units") or 0)
             progress = reward_progress_units(entry, reward)
             claimed = bool(reward.get("claimed"))
@@ -1476,6 +1479,13 @@ def record_drop_inventory(entries, now):
                 "status": status,
                 "updated": int(now),
             }
+    # Remove unclaimed drops from campaigns Kick no longer reports; keep
+    # claimed history and recently seen entries.
+    for reward_id, item in list(inventory.items()):
+        if reward_id in seen or item.get("claimed"):
+            continue
+        if now - int(item.get("updated") or 0) > DROP_STALE_SECONDS:
+            inventory.pop(reward_id, None)
     if len(inventory) > DROP_INVENTORY_LIMIT:
         keep = sorted(
             inventory.items(),

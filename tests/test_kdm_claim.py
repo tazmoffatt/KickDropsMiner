@@ -389,6 +389,17 @@ runner.record_drop_inventory(
     100,
 )
 assert "o1" not in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+# Unclaimed drops from campaigns missing from progress are pruned once stale;
+# claimed history remains.
+runner.RUNTIME["drop_inventory"] = {
+    "stale-unclaimed": {"id": "stale-unclaimed", "name": "Gone", "claimed": False, "updated": 100},
+    "stale-claimed": {"id": "stale-claimed", "name": "Kept", "claimed": True, "updated": 100},
+    "fresh-unclaimed": {"id": "fresh-unclaimed", "name": "Recent", "claimed": False, "updated": 1000000},
+}
+runner.record_drop_inventory([], 1000000)
+assert "stale-unclaimed" not in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+assert "stale-claimed" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
+assert "fresh-unclaimed" in runner.RUNTIME["drop_inventory"], runner.RUNTIME["drop_inventory"]
 print("fraction progress auto-claim OK:", watching_rewards)
 
 # Connection alerts fire once when Kick reports the app is unlinked, then once on restore.
