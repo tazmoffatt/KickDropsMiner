@@ -24,22 +24,57 @@ class CookieManager:
         return path
 
     @staticmethod
+    def _cdp_cookies(cookies):
+        """Convert Cookie-Editor entries to Chrome DevTools cookie params."""
+        converted = []
+        same_site = {"lax": "Lax", "strict": "Strict", "none": "None", "no_restriction": "None"}
+        for cookie in cookies or []:
+            if not isinstance(cookie, dict) or not cookie.get("name") or cookie.get("value") is None:
+                continue
+            item = {
+                "name": cookie["name"],
+                "value": cookie["value"],
+                "domain": cookie.get("domain") or ".kick.com",
+                "path": cookie.get("path") or "/",
+                "secure": bool(cookie.get("secure", True)),
+                "httpOnly": bool(cookie.get("httpOnly", False)),
+            }
+            expiry = cookie.get("expiry")
+            if isinstance(expiry, (int, float)) and expiry > 0:
+                item["expires"] = float(expiry)
+            site = same_site.get(str(cookie.get("sameSite") or "").lower())
+            if site:
+                item["sameSite"] = site
+            converted.append(item)
+        return converted
+
+    @staticmethod
     def load_cookies(driver, domain):
-        """Load cookies from file into driver"""
+        """Load cookies via CDP before navigation so challenge cookies cannot stick."""
         path = cookie_file_for_domain(domain)
         if not os.path.exists(path):
             return False
-        with open(path, "r", encoding="utf-8") as f:
-            cookies = json.load(f)
-        for c in cookies:
-            # Fix certain fields that cause problems
-            if "expiry" in c and c["expiry"] is None:
-                del c["expiry"]
-            try:
-                driver.add_cookie(c)
-            except Exception:
-                pass
-        return True
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                cookies = json.load(f)
+        except Exception:
+            return False
+        converted = CookieManager._cdp_cookies(cookies)
+        if not converted:
+            return False
+        try:
+            driver.execute_cdp_cmd("Network.enable", {})
+            driver.execute_cdp_cmd("Network.setCookies", {"cookies": converted})
+            return True
+        except Exception:
+            for cookie in cookies:
+                try:
+                    if "expiry" in cookie and cookie["expiry"] is None:
+                        del cookie["expiry"]
+                    driver.add_cookie(cookie)
+                except Exception:
+                    pass
+            return True
 
     @staticmethod
     def import_from_browser(domain: str) -> bool:

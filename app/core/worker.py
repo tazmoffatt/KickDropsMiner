@@ -95,18 +95,20 @@ class StreamWorker(threading.Thread):
                 except Exception:
                     pass
 
-            base = f"https://{domain}" if domain else "about:blank"
             if domain:
-                self.driver.get(base)
                 CookieManager.load_cookies(self.driver, domain)
-                
-                # Set stream quality in session storage BEFORE navigating to stream URL
+
+                # Set stream quality before navigation so the page never starts
+                # on a higher quality first.
                 if self.force_160p:
                     try:
-                        self.driver.execute_script("sessionStorage.setItem('stream_quality', '160');")
+                        self.driver.execute_cdp_cmd(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            {"source": "sessionStorage.setItem('stream_quality', '160');"},
+                        )
                     except Exception as e:
                         print(f"Error setting stream_quality: {e}")
-            
+
             self.driver.get(self.url)
             
             # Wait for page to load (give it time for stream to initialize)
