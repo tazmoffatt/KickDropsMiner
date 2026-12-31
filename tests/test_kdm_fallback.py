@@ -62,6 +62,18 @@ reward_fallback = runner.reward_fallback_campaign()
 assert reward_fallback["id"] == runner.REWARD_FALLBACK_ID, reward_fallback
 assert reward_fallback["category_id"] is None, reward_fallback
 assert reward_fallback["_fallback"] is True, reward_fallback
+rust_campaign = {
+    "id": "rustmas",
+    "name": "Rustmas 2026",
+    "status": "active",
+    "game": "Rust",
+    "game_slug": "rust",
+    "category_id": 13,
+}
+categorized_fallback = runner.reward_fallback_campaign([rust_campaign], ["Rust"])
+assert categorized_fallback["category_id"] == 13, categorized_fallback
+assert runner.reward_fallback_campaign([rust_campaign], ["No Match"])["category_id"] == 13
+assert runner.reward_fallback_campaign([], ["Rust"])["category_id"] is None
 captured_live = {}
 orig_urlopen = runner.urllib.request.urlopen
 

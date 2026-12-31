@@ -230,13 +230,41 @@ def pick_fallback_campaign(campaigns, cooldowns, now, progress_by_id=None):
     return candidates[0] if candidates else None
 
 
-def reward_fallback_campaign():
-    """Generic live-channel target when reward cases need watch time."""
+def reward_fallback_campaign(campaigns=None, games=None):
+    """Generic live-channel target when reward cases need watch time.
+
+    Prefer a live channel in a drop-enabled category for a selected game so
+    watch time still credits. Never selects a completed campaign to watch.
+    """
+    campaigns = [c for c in (campaigns or []) if isinstance(c, dict)]
+    games = [str(game) for game in (games or []) if str(game).strip()]
+    category_id = None
+    for game in games:
+        for campaign in campaigns:
+            if (
+                campaign.get("status") == "active"
+                and not is_campaign_expired(campaign)
+                and campaign.get("category_id")
+                and game_matches(campaign, [game])
+            ):
+                category_id = campaign.get("category_id")
+                break
+        if category_id:
+            break
+    if not category_id:
+        for campaign in campaigns:
+            if (
+                campaign.get("status") == "active"
+                and not is_campaign_expired(campaign)
+                and campaign.get("category_id")
+            ):
+                category_id = campaign.get("category_id")
+                break
     return {
         "id": REWARD_FALLBACK_ID,
         "name": "Reward case watch time",
         "game": "Kick Platform",
-        "category_id": None,
+        "category_id": category_id,
         "channels": [],
         "_fallback": True,
     }
@@ -2197,7 +2225,7 @@ def main():
             if fallback_enabled and any_reward_needs_watch(RUNTIME.get("rewards") or []):
                 fallback = pick_fallback_campaign(active_campaigns, cooldowns, now, progress_by_id)
                 if not fallback and cooldowns.get(REWARD_FALLBACK_ID, 0) <= now:
-                    fallback = reward_fallback_campaign()
+                    fallback = reward_fallback_campaign(campaigns, settings.get("games") or [])
                 if fallback:
                     wanted = [dict(fallback, _fallback=True)]
                     RUNTIME["idle_reason"] = ""
