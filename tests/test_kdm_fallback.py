@@ -93,6 +93,15 @@ assert "category_id=" not in captured_live["url"], captured_live
 assert "limit=5" in captured_live["url"], captured_live
 assert runner.pick_candidate(reward_fallback, set()) == "https://kick.com/topstream"
 runner.urllib.request.urlopen = orig_urlopen
+orig_live_channels = runner.live_channels_in_category
+runner.live_channels_in_category = lambda category_id, limit=20: [
+    "https://kick.com/a",
+    "https://kick.com/b",
+    "https://kick.com/c",
+]
+assert runner.pick_candidate(reward_fallback, set(), {"https://kick.com/a", "https://kick.com/b"}) == "https://kick.com/c"
+assert runner.pick_candidate(reward_fallback, {"https://kick.com/c"}, {"https://kick.com/a"}) == "https://kick.com/b"
+runner.live_channels_in_category = orig_live_channels
 
 # Completed campaigns leave the watch queue and the active campaign snapshot.
 rustmas = dict(

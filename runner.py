@@ -1448,6 +1448,7 @@ def note_drop_claimed(reward, now):
 DROP_INVENTORY_LIMIT = 300
 DROP_STALE_SECONDS = max(3600, int(os.environ.get("DROP_STALE_SECONDS", "86400")))
 REWARD_FALLBACK_ID = "__reward_case_watch__"
+FAILED_CHANNEL_SECONDS = 600
 
 
 def record_drop_inventory(entries, now, ignored_campaigns=None):
@@ -1898,6 +1899,10 @@ def live_channels_in_category(category_id=None, limit=20):
 
 def pick_candidate(campaign, already_watching, skip_url=None):
     """Pick a live channel for a campaign, preferring its official channels."""
+    if isinstance(skip_url, str):
+        skip_urls = {skip_url}
+    else:
+        skip_urls = set(skip_url or [])
     official = [channel["url"] for channel in campaign.get("channels", []) if channel.get("url")]
     official_keys = {normalize(url.rsplit("/", 1)[-1]) for url in official}
 
@@ -1911,12 +1916,12 @@ def pick_candidate(campaign, already_watching, skip_url=None):
         ordered = official
 
     for url in ordered:
-        if url not in already_watching and url != skip_url:
+        if url not in already_watching and url not in skip_urls:
             return url
 
     # Last resort: check the official list directly for liveness.
     for url in official:
-        if url in already_watching or url == skip_url:
+        if url in already_watching or url in skip_urls:
             continue
         status = kick_live_status_by_api(url)
         if status is not False:
@@ -2023,6 +2028,7 @@ def main():
     records = {}      # campaign id -> CampaignWatcher
     cooldowns = {}    # campaign id -> next retry timestamp
     skipped = {}      # campaign id -> channel url skipped on manual switch
+    failed_channels = {}  # campaign id -> {channel url: retry timestamp}
     stall_state = {}  # campaign id -> recent watch-progress baseline
     last_status = 0.0
     last_progress = 0.0
@@ -2053,6 +2059,7 @@ def main():
                     watcher.stop()
                 records.clear()
                 skipped.clear()
+                failed_channels.clear()
                 RUNTIME["account"] = {}
                 RUNTIME["session_ok"] = None
                 RUNTIME["last_error"] = None
@@ -2098,6 +2105,7 @@ def main():
             elif action == "switch_channel":
                 for cid, watcher in list(records.items()):
                     skipped[cid] = watcher.url
+                    failed_channels.setdefault(cid, {})[watcher.url] = now + FAILED_CHANNEL_SECONDS
                     records.pop(cid, None)
                     cooldowns[cid] = 0
                     log("manual channel switch:", watcher.campaign.get("name"))
@@ -2229,6 +2237,7 @@ def main():
                 watcher.campaign.get("name"),
             )
             skipped[campaign_id] = watcher.url
+            failed_channels.setdefault(campaign_id, {})[watcher.url] = now + FAILED_CHANNEL_SECONDS
             stall_state.pop(campaign_id, None)
             records.pop(campaign_id, None)
             cooldowns[campaign_id] = 0
@@ -2239,6 +2248,7 @@ def main():
             if campaign_id not in wanted_ids:
                 watcher = records.pop(campaign_id)
                 skipped.pop(campaign_id, None)
+                failed_channels.pop(campaign_id, None)
                 log("no longer needed, stopping:", watcher.campaign.get("name"), watcher.url)
                 watcher.stop()
 
@@ -2259,6 +2269,7 @@ def main():
                     reason = "went offline"
                 log(f"channel {reason}, rotating:", campaign.get("name"))
                 skipped[campaign_id] = watcher.url
+                failed_channels.setdefault(campaign_id, {})[watcher.url] = now + FAILED_CHANNEL_SECONDS
                 records.pop(campaign_id, None)
                 if challenged and now - last_clearance > 60 and now - last_clearance_attempt >= 60:
                     last_clearance_attempt = now
@@ -2273,8 +2284,16 @@ def main():
                 continue
 
             already_watching = {record.url for record in records.values()}
-            url = pick_candidate(campaign, already_watching, skipped.get(campaign_id))
-            if not url and skipped.get(campaign_id):
+            failed = failed_channels.setdefault(campaign_id, {})
+            for failed_url, retry_at in list(failed.items()):
+                if retry_at <= now:
+                    failed.pop(failed_url, None)
+            blocked = set(failed)
+            if skipped.get(campaign_id):
+                blocked.add(skipped[campaign_id])
+            url = pick_candidate(campaign, already_watching, blocked)
+            if not url and blocked:
+                failed.clear()
                 skipped.pop(campaign_id, None)
                 url = pick_candidate(campaign, already_watching)
             if not url:
