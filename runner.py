@@ -1927,11 +1927,15 @@ def pick_candidate(campaign, already_watching, skip_url=None):
 def build_queue_item(campaign, entry, fallback=False):
     """One ordered watch target for the Progress drops queue."""
     rewards = entry.get("rewards", []) if isinstance(entry, dict) else []
+    drops = []
     chosen = None
     for reward in rewards:
-        if not reward.get("claimed"):
+        if not isinstance(reward, dict):
+            continue
+        claimed = bool(reward.get("claimed"))
+        drops.append({"name": reward.get("name") or "Drop", "claimed": claimed})
+        if not claimed and chosen is None:
             chosen = reward
-            break
     if chosen is None and rewards:
         chosen = rewards[0]
     return {
@@ -1939,6 +1943,7 @@ def build_queue_item(campaign, entry, fallback=False):
         "name": campaign.get("name") or "",
         "game": campaign.get("game") or "",
         "reward": (chosen or {}).get("name") or "",
+        "drops": drops,
         "progress": reward_progress_units(entry, chosen or {}),
         "required": (chosen or {}).get("required_units", 0) or 0,
         "claimed": bool((chosen or {}).get("claimed")),

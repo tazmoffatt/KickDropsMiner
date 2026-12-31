@@ -217,6 +217,24 @@ def make_chrome_driver(
     opts.add_argument("--autoplay-policy=no-user-gesture-required")
     opts.add_argument("--log-level=3")
     opts.add_argument("--silent")
+    # Keep the watch browser under tight RAM on crowded hosts: one renderer,
+    # no site isolation, a small JS heap, and no images.
+    opts.add_argument("--renderer-process-limit=1")
+    opts.add_argument("--disable-site-isolation-trials")
+    opts.add_argument(
+        "--disable-features=IsolateOrigins,site-per-process,Translate,"
+        "BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints,"
+        "CalculateNativeWinOcclusion,InterestFeedContentSuggestions"
+    )
+    opts.add_argument("--disable-extensions")
+    opts.add_argument("--disable-component-update")
+    opts.add_argument("--disable-default-apps")
+    opts.add_argument("--disable-sync")
+    opts.add_argument("--metrics-recording-only")
+    opts.add_argument("--mute-audio")
+    opts.add_argument("--js-flags=--max-old-space-size=128")
+    opts.add_argument("--window-size=640,360")
+    opts.add_argument("--blink-settings=imagesEnabled=false")
 
     user_data_dir = tempfile.mkdtemp(prefix="chrome_", dir=CHROME_DATA_DIR)
     opts.add_argument(f"--user-data-dir={user_data_dir}")

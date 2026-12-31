@@ -121,6 +121,22 @@ assert runner.campaign_completed(
 ) is False
 assert runner.pick_fallback_campaign([rustmas, sunset], {}, now, progress) is None
 assert runner.pick_fallback_campaign([rustmas, campaigns[0]], {}, now, progress)["id"] == "a"
+queue_item = runner.build_queue_item(
+    campaigns[0],
+    {
+        "rewards": [
+            {"name": "First Drop", "claimed": True},
+            {"name": "Second Drop", "claimed": False},
+            {"name": "Third Drop", "claimed": False},
+        ]
+    },
+)
+assert queue_item["reward"] == "Second Drop", queue_item
+assert queue_item["drops"] == [
+    {"name": "First Drop", "claimed": True},
+    {"name": "Second Drop", "claimed": False},
+    {"name": "Third Drop", "claimed": False},
+], queue_item
 runner.write_campaigns([rustmas, sunset, dict(campaigns[0], game="Alpha")], progress)
 snapshot = __import__("json").loads(pathlib.Path(runner.CAMPAIGNS_FILE).read_text(encoding="utf-8"))
 assert snapshot["games"] == [{"name": "Alpha", "campaigns": 1}], snapshot

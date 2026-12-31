@@ -484,13 +484,17 @@
       return;
     }
     container.innerHTML = queue.map((item, idx) => {
-      const progress = Number(item.progress) || 0;
-      const required = Number(item.required) || 0;
-      const pct = required > 0 ? Math.min(100, Math.round((progress / required) * 100)) : 0;
       const tagClass = item.tag === 'Fallback'
         ? 'bg-[#291E0B] text-kick-amber border-[#593F12]'
         : 'bg-[#0E222E] text-kick-sky border-[#1E465E]';
-      const title = item.reward || item.name || 'Campaign';
+      const title = item.name || item.reward || 'Campaign';
+      const drops = Array.isArray(item.drops) && item.drops.length
+        ? item.drops
+        : (item.reward ? [{ name: item.reward, claimed: Boolean(item.claimed) }] : []);
+      const dropsHtml = drops.length
+        ? `<div class="flex flex-wrap gap-1.5 mt-1.5">${drops.map((drop) => `
+            <span class="px-1.5 py-0.5 rounded text-[11px] font-mono border ${drop.claimed ? 'bg-kick-bg border-kick-border text-kick-dim line-through' : 'bg-kick-card border-kick-border text-kick-text'}">${esc(drop.name || 'Drop')}</span>`).join('')}</div>`
+        : '';
       return `
         <div class="px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-kick-hover transition-colors">
           <div class="flex items-center gap-3.5 min-w-0 flex-1">
@@ -500,30 +504,20 @@
                 <span class="text-sm font-medium text-kick-text truncate">${esc(title)}</span>
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${tagClass}">${esc(item.tag || 'Priority')}</span>
               </div>
-              <div class="text-xs text-kick-dim mt-0.5">${esc(item.name || '')}${item.game ? ' · ' + esc(item.game) : ''}</div>
+              <div class="text-xs text-kick-dim mt-0.5">${esc(item.game || '')}</div>
+              ${dropsHtml}
             </div>
           </div>
-          <div class="flex items-center justify-between md:justify-end gap-4 shrink-0">
-            <div class="w-36 sm:w-44">
-              <div class="flex items-center justify-between text-[11px] font-mono tabular-nums mb-1">
-                <span class="text-kick-muted">${progress}/${required} min</span>
-                <span class="text-kick-text">${item.claimed ? 'Claimed' : pct + '%'}</span>
-              </div>
-              <div class="w-full h-1.5 bg-kick-bg border border-kick-border rounded-sm overflow-hidden">
-                <div class="h-full bg-kick-green" style="width: ${item.claimed ? 100 : pct}%;"></div>
-              </div>
-            </div>
-            <div class="flex items-center gap-1">
-              <button data-q-up="${idx}" ${idx === 0 ? 'disabled' : ''} class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text disabled:opacity-30" title="Move Up">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"/></svg>
-              </button>
-              <button data-q-down="${idx}" ${idx === queue.length - 1 ? 'disabled' : ''} class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text disabled:opacity-30" title="Move Down">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-              </button>
-              <button data-q-remove="${idx}" class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-red hover:border-[#7F1D1D]" title="Ignore Drop">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-              </button>
-            </div>
+          <div class="flex items-center justify-end gap-1 shrink-0">
+            <button data-q-up="${idx}" ${idx === 0 ? 'disabled' : ''} class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text disabled:opacity-30" title="Move Up">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 15l-6-6-6 6"/></svg>
+            </button>
+            <button data-q-down="${idx}" ${idx === queue.length - 1 ? 'disabled' : ''} class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-text disabled:opacity-30" title="Move Down">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <button data-q-remove="${idx}" class="p-1.5 rounded bg-kick-bg border border-kick-border text-kick-muted hover:text-kick-red hover:border-[#7F1D1D]" title="Ignore Drop">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
           </div>
         </div>`;
     }).join('');
