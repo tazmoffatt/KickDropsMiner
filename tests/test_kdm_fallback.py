@@ -58,6 +58,41 @@ pick = runner.pick_fallback_campaign(campaigns, {}, now)
 assert pick["id"] == "b", pick
 assert runner.pick_fallback_campaign(campaigns, {"b": now + 120}, now)["id"] == "a"
 assert runner.pick_fallback_campaign(campaigns, {"a": now + 120, "b": now + 120}, now) is None
+reward_fallback = runner.reward_fallback_campaign()
+assert reward_fallback["id"] == runner.REWARD_FALLBACK_ID, reward_fallback
+assert reward_fallback["category_id"] is None, reward_fallback
+assert reward_fallback["_fallback"] is True, reward_fallback
+captured_live = {}
+orig_urlopen = runner.urllib.request.urlopen
+
+
+class FakeLiveResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, *_args):
+        import json
+
+        return json.dumps(self.payload).encode("utf-8")
+
+
+def fake_urlopen(request, timeout=20):
+    captured_live["url"] = request.full_url
+    return FakeLiveResponse({"data": {"livestreams": [{"channel": {"slug": "topstream"}}]}})
+
+
+runner.urllib.request.urlopen = fake_urlopen
+assert runner.live_channels_in_category(None, limit=5) == ["https://kick.com/topstream"]
+assert "category_id=" not in captured_live["url"], captured_live
+assert "limit=5" in captured_live["url"], captured_live
+assert runner.pick_candidate(reward_fallback, set()) == "https://kick.com/topstream"
+runner.urllib.request.urlopen = orig_urlopen
 
 # Completed campaigns leave the watch queue and the active campaign snapshot.
 rustmas = dict(

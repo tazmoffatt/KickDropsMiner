@@ -22,7 +22,7 @@ Settings tab:
 
 - **Watches campaigns for you.** Pick games in the dashboard or edit `config/settings.json`. The miner finds active campaigns, skips campaigns with every reward already claimed, picks live channels, and moves to another channel if the current one goes offline, changes category, or stops earning watch progress.
 - **Claims drops and reward cases.** Finished drops and Daily/Weekly/seasonal reward cases are claimed through Kick's web API. Claimed reward cases record the reward type, name, and icon in claim history. Emote rewards show as `Collectible: Rare Emote - Slide Thru` with the emote icon. Duplicate rewards that turn into level progress show as watch time. Failed claims wait 10 minutes before retrying.
-- **Keeps reward watch time going.** If none of your selected games has an active campaign, the miner can watch another eligible campaign until the reward cases are done. Then it idles until something changes.
+- **Keeps reward watch time going.** If none of your selected games has an active campaign, the miner can watch another eligible campaign, or a live Kick channel when no campaign is active, until the reward cases are done. Then it idles until something changes.
 - **Handles Cloudflare properly.** The watch browser and chromedriver come from the same FlareSolverr image that solves the challenge. That way the browser matches the `cf_clearance` cookie it receives. The worker also spots the `"Just a moment..."` page, stops counting watch time while challenged, and refreshes clearance when needed.
 - **Ships with a dashboard on `:8899`.** It has four tabs: Progress, Inventory, Games, and Settings. You get live status, pause controls, queue controls, reward and streak cards, claim history, CSV export, game priority, webhook testing, and connection info.
 - **Imports cookies in one step.** Paste or upload a Cookie-Editor JSON export from the Settings tab. Login cookies are merged over the existing Cloudflare cookies, the old cookie jar is backed up first, and watchers reload without a container restart.
@@ -100,7 +100,7 @@ Never commit `config/` to git. It holds live session cookies and backups.
 
 ### 2. Pick your games
 
-Go to **Games** and add, enable, disable, or reorder games. Active campaigns show up on the **Progress** tab and in the queue. If you only care about reward-case watch time, leave fallback watching enabled in **Settings**. The miner will pick another eligible active campaign whenever none of your selected games has one.
+Go to **Games** and add, enable, disable, or reorder games. Active campaigns show up on the **Progress** tab and in the queue. If you only care about reward-case watch time, leave fallback watching enabled in **Settings**. The miner will pick another eligible active campaign, or a live Kick channel if no campaign is active, whenever none of your selected games has one.
 
 ### 3. Optional: Discord webhook
 
@@ -138,7 +138,7 @@ Browser / Kick API
 - **Matching browser version.** The watch browser is not Debian's Chromium. The `Dockerfile` copies `/usr/lib/chromium` and `/app/chromedriver` from the FlareSolverr image into `/opt/chrome152` and `/opt/chromedriver152`. A `cf_clearance` cookie is tied to the browser build as well as the IP and User-Agent, so loading it in a different Chromium triggers the `"Just a moment..."` page again.
 - **Watch loop.** Each watcher loads the full cookie jar, sets up its own profile directory, mutes and hides the player, calls `video.play()` when the video is paused, and keeps playback running. It checks the page title every 15 seconds. On a Cloudflare challenge page, the worker does not add to `elapsed_seconds`. After the second hit it exits with `ended_because_challenge`, and the runner refreshes clearance and restarts it.
 - **Progress and claims.** Every `heartbeat_seconds`, the runner reads Kick's progress and reward-challenge APIs with the stored session. Finished drops are claimed with `POST https://web.kick.com/api/v1/drops/claim`. Finished reward cases are claimed with `POST https://web.kick.com/api/v1/gamification/challenges/{id}/claim`. The runner reads `GET https://web.kick.com/api/v1/gamification/challenges/{id}/rewards` once per hour to map reward ids to their type, display name, rarity, and thumbnail. That catalog tells emote rewards apart from cards and resolves emote names and icons even when the claim payload only has an id. It also reads `GET https://web.kick.com/api/v2/rewards` once per hour to backfill older reward-case claims that were saved as `Reward case`, matching each claim by source and claim time.
-- **Fallback watching.** When no selected-game campaign is active and `fallback_games` is enabled, the runner picks an active campaign (preferring ones without a required `connect_url`) until all reward cases are claimed, claimable, or complete. Then it idles until a campaign matches, a reward resets, or you add games.
+- **Fallback watching.** When no selected-game campaign is active and `fallback_games` is enabled, the runner picks an active campaign (preferring ones without a required `connect_url`) until all reward cases are claimed, claimable, or complete. If no eligible campaign exists, it watches a top live Kick channel. Then it idles until a campaign matches, a reward resets, or you add games.
 - **Hot reload.** Changes to `config/settings.json` apply within one 15-second loop tick. Login cookie changes from dashboard import or logout are detected with a hash of the login cookie values, so watchers restart and the session is checked again without restarting the container.
 
 ## Configuration
@@ -153,7 +153,7 @@ The dashboard creates and manages `config/settings.json`. You can also edit it w
 | `heartbeat_seconds` | `60` | Progress, claim, reward, and connection check interval. The UI allows 30 to 180. |
 | `auto_claim` | `true` | Automatically claim finished drop rewards. |
 | `auto_claim_rewards` | `true` | Automatically claim finished Daily/Weekly/seasonal reward cases. |
-| `fallback_games` | `true` | Watch another active campaign when no selected game matches, as long as reward cases still need watch time. |
+| `fallback_games` | `true` | Watch another active campaign, or a live Kick channel when none is active, while reward cases still need watch time. |
 | `discord_webhook` | `""` | Discord webhook URL for alerts. Leave empty to turn alerts off. |
 | `notify_on_drop_claim` | `true` | Post when a drop claim succeeds or fails. |
 | `notify_on_reward_claim` | `true` | Post when a reward case is claimed or fails. |
@@ -258,7 +258,7 @@ python tests/test_kdm_claim.py
 ```
 
 - `tests/test_kdm_ui.py` starts the dashboard with a temporary config directory and checks settings, pause/resume, queue actions, webhook validation, cookie import, backups, logout, and static assets.
-- `tests/test_kdm_fallback.py` covers fallback selection, reward idle helpers, FlareSolverr env handling, cookie change signatures, and connection status handling.
+- `tests/test_kdm_fallback.py` covers fallback selection, generic live-channel reward fallback, reward idle helpers, FlareSolverr env handling, cookie change signatures, and connection status handling.
 - `tests/test_kdm_claim.py` stubs Kick progress and challenge APIs and checks drop/reward auto-claim, cooldown, and off switches.
 
 Build from source with the local override file:

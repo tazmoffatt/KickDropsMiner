@@ -230,6 +230,18 @@ def pick_fallback_campaign(campaigns, cooldowns, now, progress_by_id=None):
     return candidates[0] if candidates else None
 
 
+def reward_fallback_campaign():
+    """Generic live-channel target when reward cases need watch time."""
+    return {
+        "id": REWARD_FALLBACK_ID,
+        "name": "Reward case watch time",
+        "game": "Kick Platform",
+        "category_id": None,
+        "channels": [],
+        "_fallback": True,
+    }
+
+
 def refresh_clearance(url, settings):
     """Let FlareSolverr solve Cloudflare and reuse its cookies + User-Agent.
 
@@ -1435,6 +1447,7 @@ def note_drop_claimed(reward, now):
 
 DROP_INVENTORY_LIMIT = 300
 DROP_STALE_SECONDS = max(3600, int(os.environ.get("DROP_STALE_SECONDS", "86400")))
+REWARD_FALLBACK_ID = "__reward_case_watch__"
 
 
 def record_drop_inventory(entries, now, ignored_campaigns=None):
@@ -1855,14 +1868,14 @@ def cleanup_chrome_profiles():
         pass
 
 
-def live_channels_in_category(category_id, limit=20):
-    """Top live channels in a Kick category (works without login)."""
-    if not category_id:
-        return []
+def live_channels_in_category(category_id=None, limit=20):
+    """Top live channels in a Kick category, or globally when no category is set."""
     url = (
         "https://web.kick.com/api/v1/livestreams"
-        f"?limit={limit}&sort=viewer_count_desc&category_id={category_id}"
+        f"?limit={limit}&sort=viewer_count_desc"
     )
+    if category_id:
+        url += f"&category_id={category_id}"
     try:
         request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
         with urllib.request.urlopen(request, timeout=20) as response:
@@ -2170,6 +2183,8 @@ def main():
             fallback_enabled = bool(settings.get("fallback_games", True))
             if fallback_enabled and any_reward_needs_watch(RUNTIME.get("rewards") or []):
                 fallback = pick_fallback_campaign(active_campaigns, cooldowns, now, progress_by_id)
+                if not fallback and cooldowns.get(REWARD_FALLBACK_ID, 0) <= now:
+                    fallback = reward_fallback_campaign()
                 if fallback:
                     wanted = [dict(fallback, _fallback=True)]
                     RUNTIME["idle_reason"] = ""
