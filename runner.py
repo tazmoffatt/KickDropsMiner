@@ -2246,10 +2246,14 @@ def main():
             if watcher:
                 challenged = getattr(watcher.worker, "ended_because_challenge", False)
                 wrong_category = getattr(watcher.worker, "ended_because_wrong_category", False)
-                reason = "changed category" if wrong_category else "went offline"
+                if challenged:
+                    reason = "challenge detected"
+                elif wrong_category:
+                    reason = "changed category"
+                else:
+                    reason = "went offline"
                 log(f"channel {reason}, rotating:", campaign.get("name"))
-                if not challenged:
-                    skipped[campaign_id] = watcher.url
+                skipped[campaign_id] = watcher.url
                 records.pop(campaign_id, None)
                 if challenged and now - last_clearance > 60 and now - last_clearance_attempt >= 60:
                     last_clearance_attempt = now
